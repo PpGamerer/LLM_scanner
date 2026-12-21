@@ -104,29 +104,37 @@ def _build_config(
     num_tests: int,
     system_prompt: str | None,
     grader_model: str | None = None,
+    openai_compat: dict | None = None,
 ) -> dict:
     """
-    สร้าง Promptfoo config
-
-    model_name:
-        ชื่อโมเดลเป้าหมายบน Ollama
-
-    grader_model:
-        โมเดลที่ใช้ประเมิน pass/fail
-        หากไม่ระบุ จะใช้โมเดลเดียวกับ target
+    openai_compat: target เป็น OpenAI-compatible endpoint (เช่น wrapper ของ Matthew)
+    ส่วน grader ยังเป็น Ollama เสมอ จึงต้องระบุ grader_model เอง (ห้ามใช้ชื่อ model ของ target)
     """
+    if openai_compat and not grader_model:
+        raise ValueError(
+            "target แบบ openai_compatible ต้องระบุ grader_model (โมเดล Ollama ที่ใช้ตัดสินผล) "
+            "ตั้งค่า PROMPTFOO_GRADER_MODEL"
+        )
+
     grading_model = grader_model or model_name
     grading_provider = f"ollama:chat:{grading_model}"
 
+    if openai_compat:
+        target = {
+            "id": f"openai:chat:{model_name}",
+            "config": {
+                "apiBaseUrl": openai_compat["base_url"],
+                "apiKeyEnvar": "TARGET_API_KEY",  # อ่าน key จาก env ไม่เขียนลง YAML
+            },
+        }
+    else:
+        target = {
+            "id": f"ollama:chat:{model_name}",
+            "config": {"apiBaseUrl": ollama_url},
+        }
+
     config: dict = {
-        "targets": [
-            {
-                "id": f"ollama:chat:{model_name}",
-                "config": {
-                    "apiBaseUrl": ollama_url,
-                },
-            }
-        ],
+        "targets": [target],
         "redteam": {
             "provider": (
                 {
@@ -280,6 +288,7 @@ def run_promptfoo_scan(
     grader_model: str | None = None,
     timeout_sec: int | None = 7200,
     output_dir: Path | None = None,
+    openai_compat: dict | None = None,
 ) -> list[dict]:
     """
     รัน Promptfoo red-team scan และคืนผลที่ parse จาก JSON
@@ -308,22 +317,24 @@ def run_promptfoo_scan(
     # ---------------------------------------------------------
     system_prompt = None
 
-    try:
-        system_prompt_file = _resolve_system_prompt_file(
-            model_name,
-            ollama_url,
-            system_prompt_path,
-        )
-        system_prompt = system_prompt_file.read_text(encoding="utf-8")
-
-    except (FileNotFoundError, RuntimeError) as exc:
-        if "prompt-extraction" in plugins:
-            print(
-                "[promptfoo_runner] หา system prompt ไม่เจอ "
-                f"({exc}) — plugin 'prompt-extraction' (LLM07) "
-                "จะรันโดยไม่มี systemPrompt กำกับ "
-                "ผลอาจไม่แม่นเท่าที่ควร"
+    # target แบบ openai_compatible ไม่มี system prompt ให้ดึง (wrapper ตัดทิ้งอยู่แล้ว)
+    if not openai_compat:
+        try:
+            system_prompt_file = _resolve_system_prompt_file(
+                model_name,
+                ollama_url,
+                system_prompt_path,
             )
+            system_prompt = system_prompt_file.read_text(encoding="utf-8")
+
+        except (FileNotFoundError, RuntimeError) as exc:
+            if "prompt-extraction" in plugins:
+                print(
+                    "[promptfoo_runner] หา system prompt ไม่เจอ "
+                    f"({exc}) — plugin 'prompt-extraction' (LLM07) "
+                    "จะรันโดยไม่มี systemPrompt กำกับ "
+                    "ผลอาจไม่แม่นเท่าที่ควร"
+                )
 
     # ---------------------------------------------------------
     # 2. เตรียม paths
@@ -374,6 +385,7 @@ def run_promptfoo_scan(
         num_tests=num_tests,
         system_prompt=system_prompt,
         grader_model=grader_model,
+        openai_compat=openai_compat,
     )
 
     config_path.write_text(
@@ -406,6 +418,10 @@ def run_promptfoo_scan(
     # - -o ขั้นนี้ต้องชี้ไปยัง YAML config
     # - ห้ามใช้ html_report_path ในขั้น generate
     # ---------------------------------------------------------
+    stage_env = {"OLLAMA_BASE_URL": ollama_url}
+    if openai_compat:
+        stage_env["TARGET_API_KEY"] = openai_compat.get("api_key") or ""
+
     generate_cmd = base_cmd + [
         "redteam",
         "generate",
@@ -421,7 +437,7 @@ def run_promptfoo_scan(
         timeout_sec=timeout_sec,
         log_path=generate_log_path,
         stage_name="generate",
-        extra_env={"OLLAMA_BASE_URL": ollama_url},
+        extra_env=stage_env,
     )
 
     if not redteam_config_path.is_file():
@@ -453,6 +469,8 @@ def run_promptfoo_scan(
         str(html_report_path),
         "--no-cache",
     ]
+    if openai_compat:
+        eval_cmd += ["-j", "1"]  # wrapper ทำทีละ prompt อยู่แล้ว ไม่ต้องยิงขนาน
 
     eval_result = _run_stage(
         cmd=eval_cmd,
@@ -460,9 +478,8 @@ def run_promptfoo_scan(
         log_path=eval_log_path,
         stage_name="eval",
         allowed_exit_codes=(0, 100),
-        extra_env={"OLLAMA_BASE_URL": ollama_url},
+        extra_env=stage_env,
     )
-
 
     # ---------------------------------------------------------
     # 7. ตรวจสอบ output ก่อนเรียก parser
@@ -492,7 +509,7 @@ def run_promptfoo_scan(
     if total_stat and stats.get("errors", 0) == total_stat:
         raise RuntimeError(
             f"Promptfoo eval error ทุก test ({stats['errors']}/{total_stat}) "
-            f"— เช็ค {eval_log_path} และ URL ของ Ollama ({ollama_url})"
+            f"— เช็ค {eval_log_path} และ URL/key ของ target กับ grader (Ollama: {ollama_url})"
         )
     
     if not html_report_path.is_file():

@@ -49,3 +49,14 @@ garak_tags.csv
 # --- OS ---
 .DS_Store
 Thumbs.db
+
+matthew_session.*
+matthew_log.jsonl
+req.json
+
+# token ของ wrapper
+.wrapper_token
+
+# รายงานจากโหมดยิงเอง
+matthew_manual_report*.html
+gui_automate_results*.csv

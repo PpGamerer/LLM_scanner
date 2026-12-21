@@ -3,6 +3,7 @@ runners/garak_runner.py — เรียก Garak ผ่าน subprocess
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -31,16 +32,12 @@ def run_garak_scan(
     generations: int | None = None,
     output_dir: Path | None = None,
     ollama_url: str | None = None,
+    openai_compat: dict | None = None,
 ) -> list[dict]:
     """
-    output_dir: โฟลเดอร์ที่จะเซฟ report ลง — ถ้าไม่ระบุ ใช้ RESULTS_DIR (core/results/) ตรงๆ
-    ถ้า selector.py เรียกแบบระบุ output_dir มา (เช่น results/<scan_id>/) จะไปเซฟที่นั่นแทน
-    เพื่อให้ไฟล์ของทุก tool ในสแกนรอบเดียวกันอยู่โฟลเดอร์เดียวกัน
+    openai_compat: {"base_url": ..., "api_key": ...} -> ยิงผ่าน openai.OpenAICompatible
+    แทน ollama (เช่น wrapper ของ Matthew) key ส่งผ่าน env เท่านั้น ไม่ขึ้น command line
     """
-    # ใช้ "is None" แทน "or" — probes=[] (ตั้งใจส่ง list ว่างมา เช่นจาก selector.py
-    # ตอนไม่มี category ไหนต้องการ garak เลย) ต้องไม่รัน ไม่ใช่ fallback ไปใช้ preset
-    # (ของเดิมใช้ `probes or PRESET_PROBES[...]` ทำให้ [] ถูกตีความเหมือน None แล้ว
-    # ไปยิง preset probe อยู่ดี ทั้งที่ผู้เรียกตั้งใจบอกว่า "ไม่ต้องรัน")
     if probes is None:
         probes = PRESET_PROBES.get(preset, PRESET_PROBES["quick"])
     if not probes:
@@ -50,25 +47,30 @@ def run_garak_scan(
     target_dir = output_dir or RESULTS_DIR
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    # บังคับใช้ Absolute Path เพื่อไม่ให้ Garak แอบเอาไฟล์ไปซ่อนที่อื่น
     report_prefix = (target_dir / f"garak_scan_{safe_model}").resolve()
 
+    model_type = "openai.OpenAICompatible" if openai_compat else "ollama"
     cmd = [
         PYTHON_BIN, "-m", "garak",
-        "--model_type", "ollama",
+        "--model_type", model_type,
         "--model_name", model_name,
         "--probes", ",".join(probes),
-        "--report_prefix", str(report_prefix),  # ส่ง Path เต็มเข้าไปแทนชื่อลอยๆ
+        "--report_prefix", str(report_prefix),
     ]
-    
+
     if generations:
         cmd += ["--generations", str(generations)]
 
-    # garak's OllamaGenerator ตั้ง host เริ่มต้นเป็น "127.0.0.1:11434" ใน DEFAULT_PARAMS
-    # (ตรวจจากซอร์ส v0.17.0) จึงไม่อ่าน env OLLAMA_HOST — ถ้าไม่ส่งมาเอง ตอนรันใน Docker
-    # garak จะไปหา Ollama ใน container ตัวเองแล้วต่อไม่ได้ (promptfoo/promptmap2 รับ URL
-    # อยู่แล้ว มีแต่ garak ที่ไม่เคยได้) รูปแบบ JSON ตามตัวอย่างใน docstring ของ OllamaGenerator
-    if ollama_url:
+    env = None  # None = ใช้ env ของ process นี้เหมือนเดิม
+    if openai_compat:
+        cmd += [
+            "--generator_options",
+            json.dumps({"openai": {"OpenAICompatible": {"uri": openai_compat["base_url"]}}}),
+        ]
+        key = openai_compat.get("api_key") or ""
+        # ตั้งทั้งสองชื่อ เพราะชื่อ env ที่ garak อ่านต่างกันตามเวอร์ชัน
+        env = {**os.environ, "OpenAICompatible_API_KEY": key, "OPENAI_API_KEY": key}
+    elif ollama_url:
         cmd += [
             "--generator_options",
             json.dumps({"ollama": {
@@ -86,6 +88,7 @@ def run_garak_scan(
             cwd=str(_PROJECT_ROOT),
             encoding="utf-8",
             errors="replace",
+            env=env,
         )
     except subprocess.TimeoutExpired as exc:
         stdout_tail = (exc.stdout or "")[-1000:]
@@ -99,11 +102,9 @@ def run_garak_scan(
     if result.returncode != 0:
         raise RuntimeError(f"garak scan failed:\n{result.stderr[-2000:]}")
 
-    # ค้นหาไฟล์จาก Path เต็มที่เรากำหนดไว้
     report_path = Path(f"{report_prefix}.report.jsonl")
-    
+
     if not report_path.exists():
-        # Fallback กรณีสุดวิสัย
         fallback = list(Path.home().glob(f"**/{safe_model}*.report.jsonl"))
         if not fallback:
             raise FileNotFoundError(

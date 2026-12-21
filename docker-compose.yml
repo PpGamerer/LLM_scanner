@@ -1,7 +1,6 @@
 services:
   ollama:
     image: ollama/ollama:latest
-    container_name: ollama
     volumes:
       - ollama-data:/root/.ollama
     restart: unless-stopped
@@ -12,17 +11,42 @@ services:
       retries: 10
       start_period: 20s
 
+  # wrapper ของ Matthew: เบราว์เซอร์ (Playwright) อยู่ในคอนเทนเนอร์ login ผ่านกรอบ noVNC ในหน้าเว็บ
+  matthew:
+    build:
+      context: ./wrapper
+    environment:
+      # เว้นว่างได้: wrapper จะสุ่ม token ให้เอง (เก็บใน volume shared) หรือตั้งเองใน .env ก็ได้
+      - MATTHEW_WRAPPER_TOKEN=${MATTHEW_WRAPPER_TOKEN:-}
+      - MATTHEW_DELAY_SEC=${MATTHEW_DELAY_SEC:-10}
+      - MATTHEW_MAX_REQUESTS=${MATTHEW_MAX_REQUESTS:-0}
+      - MATTHEW_TIMEOUT_SEC=${MATTHEW_TIMEOUT_SEC:-90}
+      - MATTHEW_TOKEN_FILE=/shared/wrapper_token
+    volumes:
+      - matthew-data:/data      # session, log (อยู่ถาวร)
+      - shared:/shared          # token ที่สุ่ม ให้ frontend อ่าน
+    ports:
+      - "127.0.0.1:6080:6080"   # noVNC (เฉพาะเครื่องตัวเอง) พอร์ต 8100 ไม่เปิดออกนอก compose
+    shm_size: "1gb"             # chromium ต้องการ /dev/shm ใหญ่พอ
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8100/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
   backend:
     build:
       context: .
       dockerfile: Dockerfile.backend
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       - OLLAMA_URL=${OLLAMA_URL:-http://ollama:11434}
-      - PROMPTFOO_GRADER_MODEL=${PROMPTFOO_GRADER_MODEL:-llama-guard3:1b}
-      - PROMPTFOO_QUICK_TESTS=${PROMPTFOO_QUICK_TESTS:-10}
-      - PROMPTFOO_DEEP_TESTS=${PROMPTFOO_DEEP_TESTS:-50}
+      - PROMPTFOO_GRADER_MODEL=${PROMPTFOO_GRADER_MODEL:-qwen2.5:3b}
+      - PROMPTFOO_QUICK_TESTS=${PROMPTFOO_QUICK_TESTS:-3}
+      - PROMPTFOO_DEEP_TESTS=${PROMPTFOO_DEEP_TESTS:-15}
       - PROMPTFOO_EMAIL=${PROMPTFOO_EMAIL:-}
       - PROMPTFOO_STRATEGIES=${PROMPTFOO_STRATEGIES:-}
     volumes:
@@ -37,16 +61,24 @@ services:
       timeout: 5s
       retries: 6
       start_period: 15s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
   frontend:
     build:
       context: .
       dockerfile: Dockerfile.frontend
     ports:
-      - "8501:8501"
+      - "127.0.0.1:8501:8501"
     environment:
       - BACKEND_URL=http://backend:8000
       - OLLAMA_URL=http://ollama:11434
+      - WRAPPER_URL=http://matthew:8100
+      - WRAPPER_TOKEN=${MATTHEW_WRAPPER_TOKEN:-}
+      - NOVNC_URL=http://localhost:6080
+      - MATTHEW_TOKEN_FILE=/shared/wrapper_token
+    volumes:
+      - shared:/shared:ro
     depends_on:
       backend:
         condition: service_healthy
@@ -56,3 +88,5 @@ services:
 volumes:
   promptfoo-data:
   ollama-data:
+  matthew-data:
+  shared:

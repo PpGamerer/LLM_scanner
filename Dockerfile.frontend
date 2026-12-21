@@ -9,10 +9,7 @@ WORKDIR /app
 COPY requirements-frontend.txt .
 RUN pip install -r requirements-frontend.txt
 
-# ui/app.py import core.report (build_report_csv) — ถ้าไม่ copy core/ เข้ามา import จะพัง
-# แล้วปุ่ม "CSV ทุกแถว" หายไปเงียบๆ (REPORT_AVAILABLE=False) report.py ใช้แค่ stdlib
-# + owasp_mapping จึงไม่ต้องลง dependency ของ backend เพิ่ม
-COPY core/ ./core/
+# app.py คุยกับ backend ผ่าน HTTP อย่างเดียว ไม่ import core/
 COPY ui/ ./ui/
 
 EXPOSE 8501

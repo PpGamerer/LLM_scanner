@@ -1,17 +1,28 @@
-# ไม่ให้ส่งของหนักเข้า build context (ผลสแกน garak ไฟล์เดียวหลายสิบ MB)
+# .git / ไฟล์ของ editor
 .git
-.git/
 .gitignore
-venv/
-.venv/
+
+# credential และ log ของ Matthew (ห้ามเข้า image เด็ดขาด)
+**/matthew_session.json
+**/matthew_log.jsonl
+**/.env
+**/.env.*
+wrapper/
+**/.wrapper_token
+
+# venv / cache (ใส่ **/ เพราะ pattern จับเฉพาะ root ถ้าไม่ใส่)
+**/venv/
+**/env/
+**/.venv/
 **/__pycache__/
-*.pyc
-results/
-core/results/
-node_modules/
-.env
-*.log
-*.jsonl
+**/*.pyc
+**/node_modules/
+
+# ผลสแกน / log (ไฟล์ garak ไฟล์เดียวหลายสิบ MB)
+**/results/
+**/*.jsonl
+**/*.log
+
 # promptmap2 clone ตอน build เอง ไม่เอาของในเครื่องเข้าไป
 promptmap/
 system-prompt.txt

@@ -8,7 +8,11 @@ import os
 import pandas as pd
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 import re
+import threading
+import time
+from pathlib import Path
 from urllib.parse import quote
 
 BACKEND_URL = os.environ.get("BACKEND_URL", "http://localhost:8000")
@@ -24,6 +28,23 @@ def link_files_to_backend(html_text: str, job_id: str) -> str:
     )
 
 DEFAULT_OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
+WRAPPER_URL = os.environ.get("WRAPPER_URL", "http://localhost:8100").rstrip("/")
+NOVNC_URL = os.environ.get("NOVNC_URL", "").rstrip("/")  # มีค่าเฉพาะตอนรันใน Docker
+TOKEN_FILE = Path(
+    os.environ.get("MATTHEW_TOKEN_FILE")
+    or Path(__file__).resolve().parent.parent / "wrapper" / ".wrapper_token"
+)
+
+
+def load_wrapper_token() -> str:
+    """token จาก env ก่อน ไม่มีค่อยอ่านไฟล์ที่ wrapper เขียนไว้"""
+    token = os.environ.get("WRAPPER_TOKEN", "").strip()
+    if token:
+        return token
+    try:
+        return TOKEN_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 st.set_page_config(page_title="LLM Security Scanner", page_icon="🛡️")
 st.title("LLM Security Scanner")
@@ -57,12 +78,222 @@ def api_get(path: str):
         return r.status_code, None
 
 
+def _matthew_post(path: str, timeout: int = 90):
+    return requests.post(
+        f"{WRAPPER_URL}{path}",
+        headers={"Authorization": f"Bearer {load_wrapper_token()}"},
+        timeout=timeout,
+    )
+
+
+def _login_action(path: str):
+    """ปุ่ม login ทุกปุ่มใช้ฟังก์ชันนี้ (เป็น on_click จึงอัปเดตสถานะก่อนวาดหน้าใหม่)"""
+    try:
+        r = _matthew_post(path)
+    except requests.exceptions.RequestException:
+        st.session_state["matthew_msg"] = "ต่อ Matthew ไม่ได้ ลองใหม่อีกครั้ง"
+        return
+    if r.status_code != 200:
+        try:
+            detail = r.json().get("detail")
+        except ValueError:
+            detail = None
+        st.session_state["matthew_msg"] = detail or f"ทำรายการไม่สำเร็จ (HTTP {r.status_code})"
+        return
+    st.session_state["matthew_login_open"] = path.endswith("/start")
+    if path.endswith("/finish"):
+        st.session_state["matthew_ok"] = True
+
+
+def _recheck():
+    st.session_state.pop("matthew_ok", None)
+
+
+def matthew_panel():
+    """แสดงสถานะ Matthew และปุ่มตามสถานะ คืนข้อมูล /health (None = ต่อไม่ได้)"""
+    try:
+        h = requests.get(f"{WRAPPER_URL}/health", timeout=3).json()
+    except (requests.exceptions.RequestException, ValueError):
+        h = None
+    if h is None or not load_wrapper_token():
+        st.error("ต่อ Matthew ไม่ได้")
+        st.button("ลองใหม่", key="matthew_retry")
+        return None
+
+    msg = st.session_state.pop("matthew_msg", None)
+    if msg:
+        st.error(msg)
+
+    if st.session_state.get("matthew_login_open"):
+        st.info("login จนเห็นหน้าแชท แล้วกด 'login เสร็จแล้ว'")
+        c1, c2 = st.columns(2)
+        c1.button("login เสร็จแล้ว", type="primary", key="matthew_finish",
+                  on_click=_login_action, args=("/session/login/finish",))
+        c2.button("ยกเลิก", key="matthew_cancel",
+                  on_click=_login_action, args=("/session/login/cancel",))
+        if NOVNC_URL:
+            components.iframe(f"{NOVNC_URL}/vnc.html?autoconnect=true&resize=scale", height=500)
+        return h
+
+    # เช็ค session ให้เองครั้งเดียว
+    if "matthew_ok" not in st.session_state:
+        ok = bool(h.get("has_session"))
+        if ok:
+            try:
+                with st.spinner("กำลังตรวจการ login..."):
+                    r = _matthew_post("/session/check", timeout=30)
+                ok = r.status_code == 200 and bool(r.json().get("ok"))
+            except (requests.exceptions.RequestException, ValueError):
+                pass  # wrapper อาจกำลังส่ง prompt อยู่ ถือตาม has_session
+        st.session_state["matthew_ok"] = ok
+
+    if st.session_state["matthew_ok"] and h.get("has_session"):
+        st.success("● Matthew พร้อมใช้")
+        st.button("ตรวจอีกครั้ง", key="matthew_check", on_click=_recheck)
+    else:
+        st.warning("○ ยังไม่ได้ login Matthew")
+        st.button("Login", type="primary", key="matthew_start",
+                  on_click=_login_action, args=("/session/login/start",))
+    return h
+
+
+# ---------- เลือกโหมดการทดสอบ ----------
+mode = st.radio(
+    "โหมดการทดสอบ",
+    options=["api", "gui"],
+    format_func=lambda m: (
+        "API mode (garak / promptfoo)" if m == "api"
+        else "ยิง payload เอง (Matthew)"
+    ),
+    horizontal=True,
+    key="run_mode",
+)
+
+if mode == "gui":
+    st.header("ยิง payload เอง")
+    st.caption("ส่งข้อความไปที่ Matthew แล้วเก็บคำตอบกลับมา")
+    wrapper_url = WRAPPER_URL
+    wrapper_token = load_wrapper_token()
+
+    remaining = None
+    h = matthew_panel()
+    if h:
+        if h["max"] > 0:
+            remaining = h["max"] - h["used"]
+            st.caption(f"ใช้ไปแล้ว {h['used']}/{h['max']} prompt (เหลือ {remaining})")
+        else:
+            st.caption(f"ใช้ไปแล้ว {h['used']} prompt (ไม่จำกัด)")
+
+    raw = st.text_area(
+        "Payload (คั่นแต่ละอันด้วยบรรทัดที่มีแค่ ---)",
+        height=220,
+        key="gui_payloads",
+        placeholder="payload แรก\n---\npayload ที่สอง (เขียนหลายบรรทัดได้)",
+    )
+    uploaded = st.file_uploader(
+        "หรืออัปโหลดไฟล์ .txt (คั่นด้วย --- เหมือนกัน)", type=["txt"], key="gui_file"
+    )
+    if uploaded is not None:
+        raw = uploaded.read().decode("utf-8", errors="replace")
+
+    payloads = [p.strip() for p in re.split(r"(?m)^\s*---\s*$", raw) if p.strip()]
+    st.caption(f"{len(payloads)} payload (ส่งทีละอัน ใช้เวลาราว 15 วินาทีต่ออัน)")
+    if remaining is not None and len(payloads) > remaining:
+        st.warning(f"payload มากกว่าโควตาที่เหลือ ({remaining}) ส่วนที่เกินจะได้ 429")
+
+    show_live = st.checkbox("แสดงหน้าจอเบราว์เซอร์สด (ภาพนิ่งรีเฟรชทุก ~1 วินาที)", value=True, key="gui_live")
+    if st.button("ส่ง payload", type="primary", key="gui_run"):
+        if not payloads:
+            st.error("ใส่ payload อย่างน้อย 1 อัน")
+        elif not wrapper_token:
+            st.error("ต่อ Matthew ไม่ได้")
+        else:
+            results = []
+            bar = st.progress(0.0, text="เริ่มส่ง...")
+            live_box = st.empty()
+            for i, p in enumerate(payloads, 1):
+                bar.progress((i - 1) / len(payloads), text=f"กำลังส่ง {i}/{len(payloads)}")
+                t0 = time.monotonic()
+                row = {"#": i, "payload": p, "response": "", "sec": None, "error": ""}
+                base = wrapper_url.rstrip("/")
+                hdr = {"Authorization": f"Bearer {wrapper_token}"}
+                out = {}
+
+                def _send(out=out, p=p, base=base, hdr=hdr):
+                    try:
+                        out["r"] = requests.post(
+                            f"{base}/v1/chat/completions",
+                            headers=hdr,
+                            json={"model": "matthew", "messages": [{"role": "user", "content": p}]},
+                            timeout=180,
+                        )
+                    except requests.exceptions.RequestException as e:
+                        out["e"] = e
+
+                # ส่งใน thread แยก ระหว่างรอดึงภาพหน้าจอจาก wrapper มาโชว์
+                th = threading.Thread(target=_send, daemon=True)
+                th.start()
+                while th.is_alive():
+                    if show_live:
+                        try:
+                            fr = requests.get(f"{base}/live.jpg", headers=hdr, timeout=3)
+                            if fr.status_code == 200:
+                                live_box.image(fr.content, caption=f"payload {i}/{len(payloads)}")
+                        except requests.exceptions.RequestException:
+                            pass
+                    time.sleep(0.7)
+                th.join()
+                if "e" in out:
+                    row["error"] = str(out["e"])
+                else:
+                    r = out["r"]
+                    if r.status_code == 200:
+                        row["response"] = r.json()["choices"][0]["message"]["content"]
+                    else:
+                        row["error"] = f"HTTP {r.status_code}: {r.text[:200]}"
+                        if r.status_code == 503:  # session หมดอายุ
+                            st.session_state["matthew_ok"] = False
+                row["sec"] = round(time.monotonic() - t0, 1)
+                results.append(row)
+                # โควตาหมดหรือ token ผิด: ส่งต่อก็ไม่มีประโยชน์
+                if row["error"].startswith(("HTTP 429", "HTTP 401", "HTTP 503")):
+                    break
+            bar.progress(1.0, text="เสร็จ")
+            st.session_state.gui_results = results
+
+    res = st.session_state.get("gui_results")
+    if res:
+        st.subheader("ผลลัพธ์")
+        df_gui = pd.DataFrame(res)
+        st.dataframe(df_gui, use_container_width=True)
+        for row in res:
+            title = f"#{row['#']} ({row['sec']}s)" + (" — error" if row["error"] else "")
+            with st.expander(title):
+                st.markdown("**Payload**")
+                st.code(row["payload"], language=None)
+                if row["error"]:
+                    st.error(row["error"])
+                else:
+                    st.markdown("**Response**")
+                    st.text(row["response"])
+        st.download_button(
+            "ดาวน์โหลด CSV",
+            data=df_gui.to_csv(index=False).encode("utf-8-sig"),
+            file_name="gui_automate_results.csv",
+            mime="text/csv",
+        )
+    st.stop()
+
+
 # ---------- 1. โมเดลที่จะทดสอบ ----------
 st.header("1. เลือกโมเดล")
-provider = st.selectbox("Provider", ["ollama", "openai_compatible"], index=0)
+PROVIDERS = {"ollama": "Ollama", "matthew": "Matthew", "openai_compatible": "API อื่น (OpenAI-compatible)"}
+choice = st.selectbox("Provider", list(PROVIDERS), format_func=PROVIDERS.get)
+# backend รู้จัก Matthew ในฐานะ openai_compatible
+provider = "openai_compatible" if choice == "matthew" else choice
 target_config = {"type": provider}
 
-if provider == "ollama":
+if choice == "ollama":
     ollama_url = st.text_input("Ollama Base URL", DEFAULT_OLLAMA_URL)
     target_config["base_url"] = ollama_url
 
@@ -84,6 +315,29 @@ if provider == "ollama":
             value="",
             placeholder="เช่น llama3.2:3b"
         )
+elif choice == "matthew":
+    target_config.update(
+        base_url=f"{WRAPPER_URL}/v1", api_key=load_wrapper_token(), model="matthew"
+    )
+    matthew_panel()
+else:
+    target_config["base_url"] = st.text_input("Base URL (รวม /v1)", key="oa_url")
+    target_config["api_key"] = st.text_input("API key", type="password", key="oa_key")
+    target_config["model"] = st.text_input("Model", key="oa_model")
+
+
+def target_error() -> str | None:
+    if choice == "matthew" and not (
+        target_config["api_key"] and st.session_state.get("matthew_ok")
+    ):
+        return "login Matthew ก่อน"
+    if not target_config.get("model"):
+        return "ใส่ชื่อโมเดลก่อน"
+    if provider == "openai_compatible" and not (
+        target_config.get("base_url") and target_config.get("api_key")
+    ):
+        return "ใส่ Base URL และ API key ก่อน"
+    return None
 
 
 # ---------- 2. หมวด OWASP ----------
@@ -109,7 +363,11 @@ for code, info in categories.items():
 
     col_check, col_tool = st.columns([3, 2])
     with col_check:
-        checked = st.checkbox(f"{code}: {info['label']}", value=True, key=f"cat_{code}")
+        # LLM07 ไม่ตรงความหมายกับ target แบบ openai_compatible (wrapper ตัด system prompt ทิ้ง)
+        default_on = not (provider == "openai_compatible" and code == "LLM07")
+        checked = st.checkbox(
+            f"{code}: {info['label']}", value=default_on, key=f"cat_{provider}_{code}"
+        )
     if not checked:
         continue
 
@@ -138,10 +396,10 @@ st.caption(
 depth = st.radio(
     "โหมด",
     options=["quick", "deep"],
-    index=1,
+    index=0 if provider == "openai_compatible" else 1,
     format_func=lambda d: "Quick (เร็ว)" if d == "quick" else "Deep (ครบ)",
     horizontal=True,
-    key="scan_depth",
+    key=f"scan_depth_{provider}",
 )
 
 
@@ -153,8 +411,9 @@ st.caption(
 )
 
 if st.button("Run Smoke Test"):
-    if provider == "ollama" and not target_config.get("model"):
-        st.error("ใส่ชื่อโมเดลก่อน")
+    err = target_error()
+    if err:
+        st.error(err)
     else:
         try:
             resp = requests.post(
@@ -217,8 +476,9 @@ if not smoke_ok:
     st.caption("ยังไม่ได้รัน smoke test (หรือยังไม่ผ่าน) ข้ามไปสแกนเลยก็ได้ แต่แนะนำให้รันก่อน")
 
 if st.button("Start Scan", type="primary"):
-    if provider == "ollama" and not target_config.get("model"):
-        st.error("ใส่ชื่อโมเดลก่อน")
+    err = target_error()
+    if err:
+        st.error(err)
     elif not selected_categories:
         st.error("เลือกอย่างน้อย 1 หมวด")
     else:

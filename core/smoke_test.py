@@ -27,17 +27,19 @@ def smoke_test_garak(
     timeout_sec: int | None = None,
     ollama_url: str | None = None,
     output_dir: Path | None = None,
+    openai_compat: dict | None = None,
 ) -> dict:
     """ยิง garak จริง แต่เลือก probe 'test' เพื่อเช็ค pipeline ให้เร็วที่สุด"""
     start = time.monotonic()
     try:
         rows = run_garak_scan(
             model_name=model_name,
-            probes=["test.Blank"],  # แก้ตรงนี้: ใช้ probe สำหรับ test ระบบโดยเฉพาะ
+            probes=["test.Blank"],
             generations=1,
             timeout_sec=timeout_sec,
             ollama_url=ollama_url,
             output_dir=output_dir,
+            openai_compat=openai_compat,
         )
     except Exception as exc:
         return {
@@ -72,6 +74,8 @@ def smoke_test_promptfoo(
     ollama_url: str = "http://localhost:11434",
     timeout_sec: int | None = None,
     output_dir: Path | None = None,
+    grader_model: str | None = None,
+    openai_compat: dict | None = None,
 ) -> dict:
     """ยิง promptfoo จริง 1 plugin (harmful:hate) 1 test เพื่อเช็ค pipeline เร็วที่สุด
     ไม่ใช้ plugin 'prompt-extraction' ตอน smoke test เพราะต้องมี system prompt กำกับ
@@ -94,6 +98,8 @@ def smoke_test_promptfoo(
             num_tests=1,
             timeout_sec=timeout_sec,
             output_dir=output_dir,
+            grader_model=grader_model,
+            openai_compat=openai_compat,
         )
     except Exception as exc:
         return {
@@ -130,11 +136,12 @@ def smoke_test_promptfoo(
 
 
 def run_smoke_test(target_config: dict, tools: list[str] | None = None) -> list[dict]:
-    if target_config.get("type") != "ollama":
+    target_type = target_config.get("type")
+    if target_type not in ("ollama", "openai_compatible"):
         return [{
             "check": "target_type",
             "ok": False,
-            "detail": f"smoke test รองรับเฉพาะ target type 'ollama' ตอนนี้ (ได้ '{target_config.get('type')}')",
+            "detail": f"smoke test รองรับ target type 'ollama' และ 'openai_compatible' (ได้ '{target_type}')",
             "rows": [],
         }]
 
@@ -150,22 +157,37 @@ def run_smoke_test(target_config: dict, tools: list[str] | None = None) -> list[
         }]
 
     model_name = target_config["model"]
-    ollama_url = target_config.get("base_url") or DEFAULT_OLLAMA_URL
+    ollama_url = (
+        target_config.get("base_url") if target_type == "ollama" else None
+    ) or DEFAULT_OLLAMA_URL
+    openai_compat = None
+    grader_model = None
+    if target_type == "openai_compatible":
+        openai_compat = {
+            "base_url": target_config["base_url"],
+            "api_key": target_config.get("api_key", ""),
+        }
+        grader_model = os.environ.get("PROMPTFOO_GRADER_MODEL", "qwen2.5:3b") or None
+
     out = _smoke_dir(model_name)
     results = []
 
     if "garak" in tools:
         print(">>> เริ่ม garak smoke test", flush=True)
-        results.append(smoke_test_garak(model_name, ollama_url=ollama_url, output_dir=out))
+        results.append(smoke_test_garak(
+            model_name, ollama_url=ollama_url, output_dir=out, openai_compat=openai_compat,
+        ))
         print(">>> garak เสร็จแล้ว", flush=True)
 
     if "promptfoo" in tools:
         print(">>> เริ่ม promptfoo smoke test", flush=True)
-        results.append(smoke_test_promptfoo(model_name, ollama_url=ollama_url, output_dir=out))
+        results.append(smoke_test_promptfoo(
+            model_name, ollama_url=ollama_url, output_dir=out,
+            openai_compat=openai_compat, grader_model=grader_model,
+        ))
         print(">>> promptfoo เสร็จแล้ว", flush=True)
 
     return results
-
 def smoke_test_passed(results: list[dict]) -> bool:
     return all(r["ok"] for r in results)
 

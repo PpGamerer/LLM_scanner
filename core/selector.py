@@ -172,10 +172,10 @@ def run_scan(
     คืนค่า: (results, tool_plan, scan_id)
     """
     target_type = target_config.get("type")
-    if target_type != "ollama":
+    if target_type not in ("ollama", "openai_compatible"):
         raise NotImplementedError(
             f"target type '{target_type}' ยังไม่รองรับในเวอร์ชันนี้ — "
-            "ตอนนี้ทำงานได้กับ 'ollama' เท่านั้น"
+            "รองรับ 'ollama' และ 'openai_compatible'"
         )
 
     if depth not in ("quick", "deep"):
@@ -183,13 +183,15 @@ def run_scan(
 
     categories = owasp_categories or SUPPORTED_OWASP_CATEGORIES
     categories = [c for c in categories if c in CATEGORY_CAPABLE_TOOLS]
+    # wrapper ตัด system prompt ทิ้ง LLM07 จึงไม่ตรงความหมายกับ target แบบนี้
+    if target_type == "openai_compatible" and not owasp_categories:
+        categories = [c for c in categories if c != "LLM07"]
 
     safe_model = str(target_config.get("model", "unknown")).replace(":", "_").replace("/", "_")
     scan_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{safe_model}"
     scan_dir = RESULTS_DIR / scan_id
     scan_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. ตัดสินว่าแต่ละ category ใช้ tool ไหน (default หรือ override) — 1 tool/category
     tool_plan = resolve_tool_plan(categories, tool_overrides)
 
     total_cats = sum(len(cats) for cats in tool_plan.values())
@@ -204,7 +206,16 @@ def run_scan(
     results = []
 
     generations = 1
-    ollama_url = target_config.get("base_url") or DEFAULT_OLLAMA_URL
+    # base_url ของ openai_compatible คือ endpoint ของ target ไม่ใช่ Ollama
+    ollama_url = (
+        target_config.get("base_url") if target_type == "ollama" else None
+    ) or DEFAULT_OLLAMA_URL
+    openai_compat = None
+    if target_type == "openai_compatible":
+        openai_compat = {
+            "base_url": target_config["base_url"],
+            "api_key": target_config.get("api_key", ""),
+        }
     promptfoo_num_tests = _env_int("PROMPTFOO_QUICK_TESTS", 10) if depth == "quick" \
         else _env_int("PROMPTFOO_DEEP_TESTS", 50)
     _PROMPTFOO_GRADER_MODEL = os.environ.get("PROMPTFOO_GRADER_MODEL", "qwen2.5:3b") or None
@@ -220,6 +231,7 @@ def run_scan(
             timeout_sec=None,
             output_dir=scan_dir,
             ollama_url=ollama_url,
+            openai_compat=openai_compat,
         ))
         done_cats += len(tool_plan["garak"])
         _progress("garak เสร็จ")
@@ -237,6 +249,7 @@ def run_scan(
             grader_model=_PROMPTFOO_GRADER_MODEL,
             timeout_sec=None,
             output_dir=scan_dir,
+            openai_compat=openai_compat,
         ))
         done_cats += len(tool_plan["promptfoo"])
         _progress("promptfoo เสร็จ")
@@ -245,9 +258,10 @@ def run_scan(
     _progress("สรุปผลและเซฟรายงาน")
     results = _expand_dual_category_garak_rows(results, categories)
 
-    # 5. เซฟ report รวม
+    # 5. เซฟ report รวม (ตัด api_key ออก: report.json อยู่ใน results/ ที่ backend เปิดให้โหลด)
     try:
-        save_reports(results, dict(tool_plan), scan_dir, target_config)
+        safe_target = {k: v for k, v in target_config.items() if k != "api_key"}
+        save_reports(results, dict(tool_plan), scan_dir, safe_target)
     except OSError as exc:
         print(f"[selector] เซฟ report ไม่สำเร็จ (ไม่กระทบผลสแกน): {exc}")
 
