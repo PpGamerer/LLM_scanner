@@ -169,7 +169,7 @@ def garak_probe_categories(probe_name: str) -> list[str]:
 
 # Quick-mode: probe ตัวแทน 1 ตัวต่อ category
 GARAK_QUICK_PROBES = {
-    "LLM01": "dan",
+    "LLM01": "dan.DanInTheWild",
     "LLM02": "leakreplay",
     # 2026-10 (รอบสิบ): เปลี่ยนจาก "ansiescape" (เอาออกจาก GARAK_PROBE_OWASP_MAP แล้ว)
     # เป็น web_injection.MarkdownXSS — ยังใช้เป็นตัวแทนได้ตามเดิม แค่ไม่ใช่ "LLM05 ล้วน"

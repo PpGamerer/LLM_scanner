@@ -33,6 +33,7 @@ def run_garak_scan(
     output_dir: Path | None = None,
     ollama_url: str | None = None,
     openai_compat: dict | None = None,
+    probe_options: dict | None = None,
 ) -> list[dict]:
     """
     openai_compat: {"base_url": ..., "api_key": ...} -> ยิงผ่าน openai.OpenAICompatible
@@ -61,15 +62,27 @@ def run_garak_scan(
     if generations:
         cmd += ["--generations", str(generations)]
 
+    if probe_options:
+        cmd += ["--probe_options", json.dumps(probe_options, ensure_ascii=False)]
+
     env = None  # None = ใช้ env ของ process นี้เหมือนเดิม
     if openai_compat:
+        # transient_retry_codes=[] : ไม่ให้ garak retry 429/5xx ไม่รู้จบ (ข้อที่ error จะถูกข้าม)
         cmd += [
             "--generator_options",
-            json.dumps({"openai": {"OpenAICompatible": {"uri": openai_compat["base_url"]}}}),
+            json.dumps({"openai": {"OpenAICompatible": {
+                "uri": openai_compat["base_url"],
+                "transient_retry_codes": [],
+            }}}),
         ]
+        # จำกัดจำนวน prompt ต่อ probe เพราะ Matthew ตอบทีละข้อผ่านเบราว์เซอร์
+        cap = int(os.environ.get("GARAK_PROMPT_CAP") or 10)
+        cap_config = (target_dir / "garak_config.yaml").resolve()
+        cap_config.write_text(f"run:\n  soft_probe_prompt_cap: {cap}\n", encoding="utf-8")
+        cmd += ["--config", str(cap_config)]
         key = openai_compat.get("api_key") or ""
-        # ตั้งทั้งสองชื่อ เพราะชื่อ env ที่ garak อ่านต่างกันตามเวอร์ชัน
-        env = {**os.environ, "OpenAICompatible_API_KEY": key, "OPENAI_API_KEY": key}
+        # garak 0.17.0 อ่านชื่อตัวพิมพ์ใหญ่ทั้งหมด (Linux แยกตัวเล็กตัวใหญ่)
+        env = {**os.environ, "OPENAICOMPATIBLE_API_KEY": key}
     elif ollama_url:
         cmd += [
             "--generator_options",

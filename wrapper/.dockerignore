@@ -1,0 +1,8 @@
+# context ของ service matthew คือโฟลเดอร์ wrapper/ นี้ (.dockerignore ที่ root ไม่มีผลกับ context นี้)
+matthew_session.json
+matthew_log.jsonl
+.env
+.env.*
+venv/
+**/__pycache__/
+*.bat

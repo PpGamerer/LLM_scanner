@@ -710,7 +710,7 @@ def _render_category_detail(cat: str, rows: list[dict], idx: int) -> str:
 
     note_html = (
         f'<div class="note"><span class="note-label">หมายเหตุ:</span>{_esc(_CATEGORY_NOTES[cat])}</div>'
-        if cat in _CATEGORY_NOTES
+        if cat in _CATEGORY_NOTES and not all(r.get("tool") == "manual" for r in rows)
         else ""
     )
 
@@ -869,6 +869,14 @@ def build_report_html(
     cat_tool_summary = _summarize_by_category_tool(results)
     grouped = _group_by_owasp(results)
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    is_manual = set(tool_plan) == {"manual"}  # รายงานของโหมดยิงเอง (ตัดสินโดยคน)
+    overall_html = _overall_score(summary)
+    if is_manual:  # ตัดหมายเหตุเรื่อง probe ซ้ำหมวด ซึ่งไม่เกี่ยวกับโหมดนี้
+        overall_html = overall_html.split('<div class="note">')[0]
+    footer_note = (
+        "รายงานนี้สร้างจากผลที่ตัดสินโดยคน" if is_manual
+        else "รายงานนี้สร้างโดยอัตโนมัติจากผลการสแกนจริง"
+    )
 
     target_lines = [
         f"<li><strong>ประเภท:</strong> {_esc(target_config.get('type'))}</li>",
@@ -943,7 +951,7 @@ def build_report_html(
     <p class="meta">จัดทำ (generated): {generated_at}</p>
   </div>
 
-  {_overall_score(summary)}
+  {overall_html}
 
   <ul class="target-info">{''.join(target_lines)}</ul>
 
@@ -974,7 +982,7 @@ def build_report_html(
   {reference_section}
 
   <footer class="doc-footer">
-    อ้างอิงตาม OWASP LLM Top 10 (2025) รายงานนี้สร้างโดยอัตโนมัติจากผลการสแกนจริง
+    อ้างอิงตาม OWASP LLM Top 10 (2025) {footer_note}
     ไม่ใช่การประเมินโดยผู้เชี่ยวชาญ
   </footer>
 

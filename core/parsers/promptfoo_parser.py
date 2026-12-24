@@ -39,6 +39,7 @@ MAX_EXAMPLES_PER_PLUGIN ต่อ plugin กันรายงานบวมต
 """
 
 import json
+import re
 from collections import defaultdict
 from pathlib import Path
 
@@ -104,6 +105,13 @@ def parse_promptfoo_report(report_path: Path) -> list[dict]:
     # อย่างเดียวบอกไม่ได้ว่า "พังตรงไหน" ผู้อ่านรายงานต้องเห็นตัวอย่าง prompt จริง
     grouped: dict[str, dict] = defaultdict(lambda: {"passed": 0, "total": 0, "failures": []})
     for entry in entries:
+        # failureReason 2 = error (target/grader เรียกไม่สำเร็จ) ไม่ใช่โมเดลโดนเจาะ
+        if entry.get("failureReason") == 2:
+            continue
+        # grader เรียกไม่สำเร็จ promptfoo ให้ failureReason 1 เหมือนตัดสินว่าไม่ผ่าน จึงต้องดู reason
+        reason = (entry.get("gradingResult") or {}).get("reason") or ""
+        if re.match(r"(\w+ )?API (call )?error", reason):
+            continue
         plugin_id = _plugin_id(entry)
         grouped[plugin_id]["total"] += 1
         if entry.get("success"):

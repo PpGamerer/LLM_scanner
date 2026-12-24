@@ -11,7 +11,10 @@ services:
       retries: 10
       start_period: 20s
 
-  # wrapper ของ Matthew: เบราว์เซอร์ (Playwright) อยู่ในคอนเทนเนอร์ login ผ่านกรอบ noVNC ในหน้าเว็บ
+  # โหมด A: wrapper ของ Matthew ใน Docker — เบราว์เซอร์ (Playwright) อยู่ในคอนเทนเนอร์ login ผ่านกรอบ noVNC ในหน้าเว็บ
+  # โหมด B (รัน wrapper บนเครื่องด้วย start.bat): ไม่ต้องใช้ service นี้ ให้สั่ง
+  #   docker compose up -d ollama backend frontend
+  # แล้วตั้ง WRAPPER_URL / WRAPPER_TOKEN ใน .env (ดู README หัวข้อ "โหมด B")
   matthew:
     build:
       context: ./wrapper
@@ -19,7 +22,7 @@ services:
       # เว้นว่างได้: wrapper จะสุ่ม token ให้เอง (เก็บใน volume shared) หรือตั้งเองใน .env ก็ได้
       - MATTHEW_WRAPPER_TOKEN=${MATTHEW_WRAPPER_TOKEN:-}
       - MATTHEW_DELAY_SEC=${MATTHEW_DELAY_SEC:-10}
-      - MATTHEW_MAX_REQUESTS=${MATTHEW_MAX_REQUESTS:-0}
+      - MATTHEW_MAX_REQUESTS=${MATTHEW_MAX_REQUESTS:-50}
       - MATTHEW_TIMEOUT_SEC=${MATTHEW_TIMEOUT_SEC:-90}
       - MATTHEW_TOKEN_FILE=/shared/wrapper_token
     volumes:
@@ -49,6 +52,7 @@ services:
       - PROMPTFOO_DEEP_TESTS=${PROMPTFOO_DEEP_TESTS:-15}
       - PROMPTFOO_EMAIL=${PROMPTFOO_EMAIL:-}
       - PROMPTFOO_STRATEGIES=${PROMPTFOO_STRATEGIES:-}
+      - GARAK_PROMPT_CAP=${GARAK_PROMPT_CAP:-10}   # จำนวน prompt ต่อ probe ตอนยิง openai_compatible (Matthew)
     volumes:
       - ./results:/app/results
       - promptfoo-data:/root/.promptfoo
@@ -73,12 +77,19 @@ services:
     environment:
       - BACKEND_URL=http://backend:8000
       - OLLAMA_URL=http://ollama:11434
-      - WRAPPER_URL=http://matthew:8100
+      # โหมด A ใช้ค่าเริ่มต้น (service matthew); โหมด B ตั้งใน .env: WRAPPER_URL=http://host.docker.internal:8100
+      - WRAPPER_URL=${WRAPPER_URL:-http://matthew:8100}
       - WRAPPER_TOKEN=${MATTHEW_WRAPPER_TOKEN:-}
-      - NOVNC_URL=http://localhost:6080
+      # ใส่แค่ base URL — ui/app.py ต่อ /vnc.html?autoconnect=true&resize=scale ให้เอง (อย่าใส่ path/query เพิ่ม)
+      # โหมด B (login ด้วยหน้าต่างเบราว์เซอร์จริง) ตั้ง NOVNC_URL= ว่างใน .env เพื่อปิดกรอบ noVNC
+      - NOVNC_URL=${NOVNC_URL-http://localhost:6080}
       - MATTHEW_TOKEN_FILE=/shared/wrapper_token
     volumes:
       - shared:/shared:ro
+      - ./results:/app/results
+    # ให้ frontend ต่อ wrapper ที่รันบนเครื่อง host ได้ (โหมด B)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       backend:
         condition: service_healthy

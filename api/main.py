@@ -43,6 +43,9 @@ from fastapi.responses import FileResponse
 
 app = FastAPI(title="LLM Security Scanner API")
 
+from api.manual_report import router as manual_report_router  # รายงานโหมดยิงเอง
+app.include_router(manual_report_router)
+
 # job_id -> {"status": ..., "result": ..., "error": ...}
 JOBS: dict[str, dict] = {}
 SMOKE_JOBS: dict[str, dict] = {}

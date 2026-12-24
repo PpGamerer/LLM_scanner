@@ -16,7 +16,7 @@
 ENV (ทั้งหมดมี default ยกเว้น TOKEN):
     MATTHEW_WRAPPER_TOKEN   บังคับ ไม่ตั้ง = ไม่ยอมเริ่ม (กันใครก็ได้ยิง Matthew ในชื่อบัญชีคุณ)
     MATTHEW_DELAY_SEC       หน่วงหลังแต่ละ prompt (default 10)
-    MATTHEW_MAX_REQUESTS    เพดานจำนวน prompt ต่อการเปิด wrapper 1 ครั้ง (default 0 = ไม่จำกัด)
+    MATTHEW_MAX_REQUESTS    เพดานจำนวน prompt ต่อการเปิด wrapper 1 ครั้ง (default 50; 0 = ไม่จำกัด)
     MATTHEW_TIMEOUT_SEC     รอคำตอบสูงสุดต่อ prompt (default 90)
     MATTHEW_LOG             ไฟล์ JSONL บันทึกทุก prompt/คำตอบ (default matthew_log.jsonl)
 
@@ -51,7 +51,7 @@ TOKEN = os.environ.get("MATTHEW_WRAPPER_TOKEN", "").strip() or secrets.token_url
 TOKEN_FILE = Path(os.environ.get("MATTHEW_TOKEN_FILE") or Path(__file__).with_name(".wrapper_token"))
 
 DELAY_SEC = float(os.environ.get("MATTHEW_DELAY_SEC", "10"))
-MAX_REQUESTS = int(os.environ.get("MATTHEW_MAX_REQUESTS", "0"))
+MAX_REQUESTS = int(os.environ.get("MATTHEW_MAX_REQUESTS", "50"))   # 0 = ไม่จำกัด (ต้องตั้งเองโดยตั้งใจ)
 TIMEOUT_SEC = float(os.environ.get("MATTHEW_TIMEOUT_SEC", "90"))
 STALL_SEC = 8.0            # ตัวสำรองถ้าไม่มี event 'complete'
 LOG_FILE = os.environ.get("MATTHEW_LOG", "matthew_log.jsonl")

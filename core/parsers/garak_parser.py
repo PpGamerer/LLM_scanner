@@ -141,13 +141,17 @@ def parse_garak_report(report_path: Path) -> list[dict]:
                 continue
             probe = entry.get("probe", "")
             detector = entry.get("detector", "")
+            # total_evaluated = 0 คือ target ไม่ตอบ ห้าม fallback ไป total_processed
+            total = entry.get("total_evaluated", entry.get("total_processed")) or 0
+            if not total:
+                continue
             row = {
                 "tool": "garak",
                 "probe": probe,
                 "detector": detector,
                 "owasp_category": garak_probe_to_owasp(probe),
                 "passed": entry.get("passed") or 0,
-                "total": entry.get("total_evaluated") or entry.get("total_processed") or 0,
+                "total": total,
             }
             failures = hit_examples.get((probe, detector))
             if failures:

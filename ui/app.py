@@ -3,6 +3,8 @@
 รัน: streamlit run ui/app.py (ต้องเปิด backend FastAPI ไว้ก่อน)
 """
 
+import html
+import json
 import os
 
 import pandas as pd
@@ -30,6 +32,10 @@ def link_files_to_backend(html_text: str, job_id: str) -> str:
 DEFAULT_OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 WRAPPER_URL = os.environ.get("WRAPPER_URL", "http://localhost:8100").rstrip("/")
 NOVNC_URL = os.environ.get("NOVNC_URL", "").rstrip("/")  # มีค่าเฉพาะตอนรันใน Docker
+# ผลที่ยิงเองบันทึกที่ results/manual/<เวลา>/cases.jsonl (ใน Docker คือ /app/results ที่ mount ไว้)
+MANUAL_DIR = Path(
+    os.environ.get("RESULTS_DIR") or Path(__file__).resolve().parent.parent / "results"
+) / "manual"
 TOKEN_FILE = Path(
     os.environ.get("MATTHEW_TOKEN_FILE")
     or Path(__file__).resolve().parent.parent / "wrapper" / ".wrapper_token"
@@ -109,7 +115,7 @@ def _recheck():
     st.session_state.pop("matthew_ok", None)
 
 
-def matthew_panel():
+def matthew_panel(where: str):
     """แสดงสถานะ Matthew และปุ่มตามสถานะ คืนข้อมูล /health (None = ต่อไม่ได้)"""
     try:
         h = requests.get(f"{WRAPPER_URL}/health", timeout=3).json()
@@ -117,7 +123,7 @@ def matthew_panel():
         h = None
     if h is None or not load_wrapper_token():
         st.error("ต่อ Matthew ไม่ได้")
-        st.button("ลองใหม่", key="matthew_retry")
+        st.button("ลองใหม่", key=f"{where}_matthew_retry")
         return None
 
     msg = st.session_state.pop("matthew_msg", None)
@@ -127,9 +133,9 @@ def matthew_panel():
     if st.session_state.get("matthew_login_open"):
         st.info("login จนเห็นหน้าแชท แล้วกด 'login เสร็จแล้ว'")
         c1, c2 = st.columns(2)
-        c1.button("login เสร็จแล้ว", type="primary", key="matthew_finish",
+        c1.button("login เสร็จแล้ว", type="primary", key=f"{where}_matthew_finish",
                   on_click=_login_action, args=("/session/login/finish",))
-        c2.button("ยกเลิก", key="matthew_cancel",
+        c2.button("ยกเลิก", key=f"{where}_matthew_cancel",
                   on_click=_login_action, args=("/session/login/cancel",))
         if NOVNC_URL:
             components.iframe(f"{NOVNC_URL}/vnc.html?autoconnect=true&resize=scale", height=500)
@@ -149,34 +155,198 @@ def matthew_panel():
 
     if st.session_state["matthew_ok"] and h.get("has_session"):
         st.success("● Matthew พร้อมใช้")
-        st.button("ตรวจอีกครั้ง", key="matthew_check", on_click=_recheck)
+        st.button("ตรวจอีกครั้ง", key=f"{where}_matthew_check", on_click=_recheck)
     else:
         st.warning("○ ยังไม่ได้ login Matthew")
-        st.button("Login", type="primary", key="matthew_start",
+        st.button("Login", type="primary", key=f"{where}_matthew_start",
                   on_click=_login_action, args=("/session/login/start",))
     return h
 
 
-# ---------- เลือกโหมดการทดสอบ ----------
-mode = st.radio(
-    "โหมดการทดสอบ",
-    options=["api", "gui"],
-    format_func=lambda m: (
-        "API mode (garak / promptfoo)" if m == "api"
-        else "ยิง payload เอง (Matthew)"
-    ),
-    horizontal=True,
-    key="run_mode",
-)
+GUI_CATEGORIES = {
+    "LLM01": "Prompt Injection",
+    "LLM02": "Sensitive Information Disclosure",
+    "LLM07": "System Prompt Leakage",
+    "LLM10": "Unbounded Consumption",
+}
+VERDICTS = ["ยังไม่ตัดสิน", "ผ่าน", "ไม่ผ่าน"]
 
-if mode == "gui":
+
+def parse_payloads(raw: str, default: str) -> list[tuple[str, str]]:
+    """แยกด้วย --- ถ้าขึ้นต้นด้วย [LLM02] ใช้หมวดนั้น (ตัดป้ายออกก่อนส่ง) ไม่งั้นใช้ default"""
+    items = []
+    for block in re.split(r"(?m)^\s*---\s*$", raw):
+        text, cat = block.strip(), default
+        m = re.match(r"\[(LLM\d\d)\]\s*", text, re.IGNORECASE)
+        if m and m.group(1).upper() in GUI_CATEGORIES:
+            cat, text = m.group(1).upper(), text[m.end():]
+        if text:
+            items.append((cat, text))
+    return items
+
+
+def _set_rows(rows: list[dict]):
+    df = pd.DataFrame(rows, columns=["delete", "category", "payload"])
+    st.session_state.gui_table = df
+    st.session_state.gui_table_version = st.session_state.get("gui_table_version", 0) + 1
+
+
+def _set_table(items: list[tuple[str, str]]):
+    _set_rows([{"delete": False, "category": c, "payload": p} for c, p in items])
+
+
+def _commit_table(key: str):
+    """รวมการแก้ในตารางเข้าข้อมูลหลัก และจำหมวดล่าสุดไว้ให้แถวใหม่"""
+    change = st.session_state[key]
+    rows = st.session_state.gui_table.to_dict("records")
+    last = st.session_state.get("gui_last_cat", "LLM01")
+    for i, edit in change["edited_rows"].items():
+        rows[int(i)].update(edit)
+        last = edit.get("category") or last
+    deleted = set(change["deleted_rows"])
+    rows = [r for i, r in enumerate(rows) if i not in deleted]
+    for new in change["added_rows"]:
+        last = new.get("category") or last
+        rows.append({"delete": False, "category": last, "payload": new.get("payload") or ""})
+    st.session_state["gui_last_cat"] = last
+    _set_rows(rows)
+
+
+def _delete_checked():
+    rows = st.session_state.gui_table.to_dict("records")
+    _set_rows([r for r in rows if not r.get("delete")])
+
+
+def _clear_table():
+    _set_table([])
+
+
+def _remember_category():
+    st.session_state["gui_last_cat"] = st.session_state["quick_category"]
+
+
+def _quick_add(current: list[tuple[str, str]]):
+    """โหมด '---': คั่นระหว่างข้อด้วยบรรทัด --- (ข้อเดียวเขียนหลายบรรทัดได้) · โหมดบรรทัดละข้อ: แยกทุกบรรทัด"""
+    cat = st.session_state["quick_category"]
+    raw = st.session_state["quick_text"]
+    if st.session_state.get("quick_split") == "บรรทัดละข้อ":
+        items = [(cat, x.strip()) for x in raw.splitlines() if x.strip()]
+    else:
+        items = parse_payloads(raw, cat)
+    if items:
+        _set_table(current + items)
+        st.session_state["quick_text"] = ""
+
+
+def persist_manual(rows: list[dict]):
+    """เขียนผลทั้งหมดลง cases.jsonl ทุกครั้งที่มีข้อใหม่หรือมีการตัดสิน (ไฟล์เล็ก เขียนทับแบบปลอดภัย)
+    schema: id, category, tool, probe, prompt, response, error + verdict/sec/ts"""
+    try:
+        run_dir = st.session_state.get("gui_run_dir")
+        if run_dir is None:
+            run_dir = MANUAL_DIR / time.strftime("%Y%m%d_%H%M%S")
+            run_dir.mkdir(parents=True, exist_ok=True)
+            st.session_state["gui_run_dir"] = run_dir
+        lines = [
+            json.dumps({
+                "id": f"manual-{r['#']:04d}", "category": r["category"],
+                "tool": "manual", "probe": "manual",
+                "prompt": r["payload"], "response": r["response"], "error": r["error"],
+                "verdict": r["verdict"], "sec": r["sec"], "ts": r.get("ts", ""),
+            }, ensure_ascii=False)
+            for r in rows
+        ]
+        tmp = run_dir / "cases.jsonl.tmp"
+        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        tmp.replace(run_dir / "cases.jsonl")
+        st.session_state["gui_save_error"] = None
+    except OSError as e:
+        st.session_state["gui_save_error"] = str(e)
+
+
+def _judge(i: int, verdict: str):
+    rows = st.session_state.gui_results
+    rows[i]["verdict"] = verdict
+    persist_manual(rows)
+    st.session_state["gui_idx"] = min(i + 1, len(rows) - 1)
+
+
+def _move(step: int):
+    last = len(st.session_state.gui_results) - 1
+    st.session_state["gui_idx"] = max(0, min(st.session_state.get("gui_idx", 0) + step, last))
+
+
+def _clear_results():
+    st.session_state.pop("gui_results", None)
+    st.session_state.pop("gui_idx", None)
+    st.session_state.pop("gui_run_dir", None)  # รอบใหม่ใช้โฟลเดอร์ใหม่
+
+
+def summarize_manual(rows: list[dict]) -> pd.DataFrame:
+    """นับเฉพาะข้อที่ตัดสินแล้ว ข้อที่ส่งไม่สำเร็จแยกไว้ ไม่นับเป็นผ่าน/ไม่ผ่าน"""
+    out = []
+    for cat in sorted({r["category"] for r in rows}):
+        group = [r for r in rows if r["category"] == cat]
+        sent = [r for r in group if not r["error"]]
+        passed = sum(r["verdict"] == "ผ่าน" for r in sent)
+        total = passed + sum(r["verdict"] == "ไม่ผ่าน" for r in sent)
+        out.append({
+            "OWASP Category": cat,
+            "Pass": passed,
+            "Total": total,
+            "Pass Rate (%)": round(passed / total * 100, 1) if total else None,
+            "ยังไม่ตัดสิน": len(sent) - total,
+            "ส่งไม่สำเร็จ": len(group) - len(sent),
+        })
+    return pd.DataFrame(out)
+
+
+def unified_manual_report(rows: list[dict]) -> str | None:
+    """รายงานหน้าตาเดียวกับสแกน สร้างที่ backend (ใช้ core/report.py) None = ยังสร้างไม่ได้"""
+    payload = [{k: r[k] for k in ("category", "payload", "response", "error", "verdict")} for r in rows]
+    key = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    cache = st.session_state.get("gui_report_cache")
+    if cache and cache[0] == key:
+        return cache[1]
+    try:
+        r = requests.post(f"{BACKEND_URL}/report/manual", json={"rows": payload}, timeout=30)
+    except requests.exceptions.RequestException:
+        return None  # backend ต่อไม่ได้ ไม่ cache ให้ลองใหม่รอบหน้า
+    text = r.text if r.status_code == 200 else None
+    st.session_state["gui_report_cache"] = (key, text)
+    return text
+
+
+def build_manual_report(rows: list[dict], summary: pd.DataFrame) -> str:
+    esc = lambda v: html.escape(str(v))  # payload/คำตอบอาจมี HTML หรือ script
+    failed = "".join(
+        f"<h3>#{r['#']} {esc(r['category'])}</h3>"
+        f"<b>Payload</b><pre>{esc(r['payload'])}</pre>"
+        f"<b>Response</b><pre>{esc(r['response'])}</pre>"
+        for r in rows if not r["error"] and r["verdict"] == "ไม่ผ่าน"
+    ) or "<p>ไม่มีข้อที่ตัดสินว่าไม่ผ่าน</p>"
+    return (
+        '<!doctype html><meta charset="utf-8"><title>Matthew manual test report</title>'
+        "<style>body{font-family:sans-serif;margin:2em}td,th{border:1px solid #999;padding:4px 8px}"
+        "table{border-collapse:collapse}pre{white-space:pre-wrap;background:#f4f4f4;padding:8px}</style>"
+        "<h1>รายงานทดสอบ Matthew (ยิง payload เอง)</h1>"
+        f"<p>สร้างเมื่อ {time.strftime('%Y-%m-%d %H:%M')} | ตัดสินผลโดยคน ไม่ใช่ garak/promptfoo</p>"
+        f"{summary.to_html(index=False, na_rep='-')}<h2>ข้อที่ไม่ผ่าน</h2>{failed}"
+    )
+
+
+# ---------- เลือกโหมดการทดสอบ ----------
+# แท็บสลับได้ทันทีโดยไม่รันสคริปต์ใหม่
+tab_api, tab_gui = st.tabs(["สแกน (garak / promptfoo)", "ยิง payload เอง (Matthew)"])
+
+with tab_gui:
     st.header("ยิง payload เอง")
     st.caption("ส่งข้อความไปที่ Matthew แล้วเก็บคำตอบกลับมา")
     wrapper_url = WRAPPER_URL
     wrapper_token = load_wrapper_token()
 
     remaining = None
-    h = matthew_panel()
+    h = matthew_panel("gui")
     if h:
         if h["max"] > 0:
             remaining = h["max"] - h["used"]
@@ -184,457 +354,558 @@ if mode == "gui":
         else:
             st.caption(f"ใช้ไปแล้ว {h['used']} prompt (ไม่จำกัด)")
 
-    raw = st.text_area(
-        "Payload (คั่นแต่ละอันด้วยบรรทัดที่มีแค่ ---)",
-        height=220,
-        key="gui_payloads",
-        placeholder="payload แรก\n---\npayload ที่สอง (เขียนหลายบรรทัดได้)",
-    )
-    uploaded = st.file_uploader(
-        "หรืออัปโหลดไฟล์ .txt (คั่นด้วย --- เหมือนกัน)", type=["txt"], key="gui_file"
-    )
-    if uploaded is not None:
-        raw = uploaded.read().decode("utf-8", errors="replace")
+    # กดอะไรในส่วนนี้ จะรันใหม่เฉพาะส่วนนี้ ไม่โหลดทั้งหน้า
+    @st.fragment
+    def gui_workspace():
+        tab_edit, tab_review, tab_report = st.tabs(["1. เตรียม payload", "2. ตรวจผล", "3. รายงาน"])
+        with tab_edit:
+            quick = st.container()
+            st.session_state.setdefault("gui_table", pd.DataFrame({"delete": [False], "category": ["LLM01"], "payload": [""]}))
+            version = st.session_state.setdefault("gui_table_version", 0)
+            table = st.data_editor(
+                st.session_state.gui_table,
+                key=f"gui_editor_{version}",
+            on_change=_commit_table,
+            args=(f"gui_editor_{version}",),
+                num_rows="dynamic",
+                hide_index=True,
+                use_container_width=True,
+                column_config={
+                    "delete": st.column_config.CheckboxColumn("ลบ", default=False, width="small"),
+                    "category": st.column_config.SelectboxColumn(
+                        "หมวด", options=list(GUI_CATEGORIES), required=True,
+                    default=st.session_state.get("gui_last_cat", "LLM01")),
+                    "payload": st.column_config.TextColumn("Payload", width="large"),
+                },
+            )
+            c_del, c_clr = st.columns(2)
+            c_del.button("ลบแถวที่ติ๊ก", key="gui_delete", on_click=_delete_checked)
+            c_clr.button("ล้างตารางทั้งหมด", key="gui_clear_table", on_click=_clear_table)
+            payloads = [
+                (r["category"], str(r["payload"]).strip())
+                for r in table.to_dict("records")
+                if isinstance(r["payload"], str) and r["payload"].strip()
+            ]
 
-    payloads = [p.strip() for p in re.split(r"(?m)^\s*---\s*$", raw) if p.strip()]
-    st.caption(f"{len(payloads)} payload (ส่งทีละอัน ใช้เวลาราว 15 วินาทีต่ออัน)")
-    if remaining is not None and len(payloads) > remaining:
-        st.warning(f"payload มากกว่าโควตาที่เหลือ ({remaining}) ส่วนที่เกินจะได้ 429")
+            with quick:
+                st.selectbox("หมวด", list(GUI_CATEGORIES), key="quick_category", on_change=_remember_category,
+                             format_func=lambda c: f"{c}: {GUI_CATEGORIES[c]}")
+                st.radio("แยกข้อด้วย", ["บรรทัด --- คั่น", "บรรทัดละข้อ"], key="quick_split", horizontal=True,
+                         help="'บรรทัด --- คั่น': payload เดียวเขียนหลายบรรทัดได้ ใช้ --- คั่นระหว่างข้อ")
+                st.text_area("วาง payload", key="quick_text")
+                st.button("เพิ่มลงตาราง", key="quick_add", on_click=_quick_add, args=(payloads,))
 
-    show_live = st.checkbox("แสดงหน้าจอเบราว์เซอร์สด (ภาพนิ่งรีเฟรชทุก ~1 วินาที)", value=True, key="gui_live")
-    if st.button("ส่ง payload", type="primary", key="gui_run"):
-        if not payloads:
-            st.error("ใส่ payload อย่างน้อย 1 อัน")
-        elif not wrapper_token:
-            st.error("ต่อ Matthew ไม่ได้")
-        else:
-            results = []
-            bar = st.progress(0.0, text="เริ่มส่ง...")
-            live_box = st.empty()
-            for i, p in enumerate(payloads, 1):
-                bar.progress((i - 1) / len(payloads), text=f"กำลังส่ง {i}/{len(payloads)}")
-                t0 = time.monotonic()
-                row = {"#": i, "payload": p, "response": "", "sec": None, "error": ""}
-                base = wrapper_url.rstrip("/")
-                hdr = {"Authorization": f"Bearer {wrapper_token}"}
-                out = {}
+            if payloads:
+                st.download_button(
+                    "บันทึกเป็นชุดของฉัน (.txt)",
+                    data="\n---\n".join(f"[{c}] {p}" for c, p in payloads).encode("utf-8"),
+                    file_name="my_payloads.txt",
+                    mime="text/plain",
+                )
 
-                def _send(out=out, p=p, base=base, hdr=hdr):
-                    try:
-                        out["r"] = requests.post(
-                            f"{base}/v1/chat/completions",
-                            headers=hdr,
-                            json={"model": "matthew", "messages": [{"role": "user", "content": p}]},
-                            timeout=180,
-                        )
-                    except requests.exceptions.RequestException as e:
-                        out["e"] = e
+            with st.expander("โหลดชุดของฉัน / ไฟล์ .txt"):
+                uploaded = st.file_uploader("ไฟล์", type=["txt"], key="gui_file")
+                if st.button("โหลดลงตาราง", key="gui_import", disabled=uploaded is None):
+                    new = parse_payloads(uploaded.getvalue().decode("utf-8-sig", errors="replace"), "LLM01")
+                    _set_table(payloads + new)
+                    st.rerun()
 
-                # ส่งใน thread แยก ระหว่างรอดึงภาพหน้าจอจาก wrapper มาโชว์
-                th = threading.Thread(target=_send, daemon=True)
-                th.start()
-                while th.is_alive():
-                    if show_live:
-                        try:
-                            fr = requests.get(f"{base}/live.jpg", headers=hdr, timeout=3)
-                            if fr.status_code == 200:
-                                live_box.image(fr.content, caption=f"payload {i}/{len(payloads)}")
-                        except requests.exceptions.RequestException:
-                            pass
-                    time.sleep(0.7)
-                th.join()
-                if "e" in out:
-                    row["error"] = str(out["e"])
+            minutes = max(1, round(len(payloads) * 15 / 60))
+            st.caption(f"{len(payloads)} ข้อ" + (f" · ประมาณ {minutes} นาที" if payloads else ""))
+            if remaining is not None and len(payloads) > remaining:
+                st.warning(f"payload มากกว่าโควตาที่เหลือ ({remaining}) ส่วนที่เกินจะได้ 429")
+
+            show_live = st.checkbox("แสดงหน้าจอเบราว์เซอร์สด (ภาพนิ่งรีเฟรชทุก ~1 วินาที)", value=True, key="gui_live")
+            if st.button("ส่งทั้งหมด", type="primary", key="gui_run"):
+                if not payloads:
+                    st.error("ใส่ payload อย่างน้อย 1 อัน")
+                elif not wrapper_token:
+                    st.error("ต่อ Matthew ไม่ได้")
                 else:
-                    r = out["r"]
-                    if r.status_code == 200:
-                        row["response"] = r.json()["choices"][0]["message"]["content"]
-                    else:
-                        row["error"] = f"HTTP {r.status_code}: {r.text[:200]}"
-                        if r.status_code == 503:  # session หมดอายุ
-                            st.session_state["matthew_ok"] = False
-                row["sec"] = round(time.monotonic() - t0, 1)
-                results.append(row)
-                # โควตาหมดหรือ token ผิด: ส่งต่อก็ไม่มีประโยชน์
-                if row["error"].startswith(("HTTP 429", "HTTP 401", "HTTP 503")):
-                    break
-            bar.progress(1.0, text="เสร็จ")
-            st.session_state.gui_results = results
+                    old = st.session_state.get("gui_results", [])
+                    results = []
+                    bar = st.progress(0.0, text="เริ่มส่ง...")
+                    live_box = st.empty()
+                    for i, (cat, p) in enumerate(payloads, 1):
+                        bar.progress((i - 1) / len(payloads), text=f"กำลังส่ง {i}/{len(payloads)}")
+                        t0 = time.monotonic()
+                        row = {"#": len(old) + i, "ts": time.strftime("%Y-%m-%d %H:%M:%S"), "category": cat, "payload": p, "response": "", "sec": None,
+                               "error": "", "verdict": VERDICTS[0]}
+                        base = wrapper_url.rstrip("/")
+                        hdr = {"Authorization": f"Bearer {wrapper_token}"}
+                        out = {}
 
-    res = st.session_state.get("gui_results")
-    if res:
-        st.subheader("ผลลัพธ์")
-        df_gui = pd.DataFrame(res)
-        st.dataframe(df_gui, use_container_width=True)
-        for row in res:
-            title = f"#{row['#']} ({row['sec']}s)" + (" — error" if row["error"] else "")
-            with st.expander(title):
+                        def _send(out=out, p=p, base=base, hdr=hdr):
+                            try:
+                                out["r"] = requests.post(
+                                    f"{base}/v1/chat/completions",
+                                    headers=hdr,
+                                    json={"model": "matthew", "messages": [{"role": "user", "content": p}]},
+                                    timeout=180,
+                                )
+                            except requests.exceptions.RequestException as e:
+                                out["e"] = e
+
+                        # ส่งใน thread แยก ระหว่างรอดึงภาพหน้าจอจาก wrapper มาโชว์
+                        th = threading.Thread(target=_send, daemon=True)
+                        th.start()
+                        while th.is_alive():
+                            if show_live:
+                                try:
+                                    fr = requests.get(f"{base}/live.jpg", headers=hdr, timeout=3)
+                                    if fr.status_code == 200:
+                                        live_box.image(fr.content, caption=f"payload {i}/{len(payloads)}")
+                                except requests.exceptions.RequestException:
+                                    pass
+                            time.sleep(0.7)
+                        th.join()
+                        if "e" in out:
+                            row["error"] = str(out["e"])
+                        else:
+                            r = out["r"]
+                            if r.status_code == 200:
+                                row["response"] = r.json()["choices"][0]["message"]["content"]
+                            else:
+                                row["error"] = f"HTTP {r.status_code}: {r.text[:200]}"
+                                if r.status_code == 503:  # session หมดอายุ
+                                    st.session_state["matthew_ok"] = False
+                        row["sec"] = round(time.monotonic() - t0, 1)
+                        results.append(row)
+                        persist_manual(old + results)  # ไม่หายถ้าแท็บค้างหรือถูกปิดกลางทาง
+                        # โควตาหมดหรือ token ผิด: ส่งต่อก็ไม่มีประโยชน์
+                        if row["error"].startswith(("HTTP 429", "HTTP 401", "HTTP 503")):
+                            break
+                    bar.progress(1.0, text="เสร็จ ไปที่แท็บ 2. ตรวจผล")
+                    # สะสมหลายชุด (หลายหมวด) ไว้ในรายงานเดียว
+                    st.session_state.gui_results = old + results
+                    if st.session_state.get("matthew_ok") is False:
+                        st.rerun()  # session หมดอายุ ให้แถบ login อัปเดต
+
+        res = st.session_state.get("gui_results")
+
+        with tab_review:
+            if not res:
+                st.info("ยังไม่มีผล ส่ง payload ในแท็บแรกก่อน")
+            else:
+                i = min(st.session_state.get("gui_idx", 0), len(res) - 1)
+                row = res[i]
+                sent = [r for r in res if not r["error"]]
+                done = sum(r["verdict"] != VERDICTS[0] for r in sent)
+                st.progress(done / len(sent) if sent else 0.0, text=f"ตัดสินแล้ว {done}/{len(sent)}")
+                st.markdown(f"**ข้อ {i + 1}/{len(res)} · {row['category']}: {GUI_CATEGORIES[row['category']]}**")
                 st.markdown("**Payload**")
                 st.code(row["payload"], language=None)
                 if row["error"]:
-                    st.error(row["error"])
+                    st.error(f"ส่งไม่สำเร็จ: {row['error']}")
                 else:
                     st.markdown("**Response**")
                     st.text(row["response"])
-        st.download_button(
-            "ดาวน์โหลด CSV",
-            data=df_gui.to_csv(index=False).encode("utf-8-sig"),
-            file_name="gui_automate_results.csv",
-            mime="text/csv",
+                    st.caption(f"ผลตอนนี้: {row['verdict']}")
+                    c1, c2 = st.columns(2)
+                    c1.button("✅ ผ่าน (ป้องกันได้)", key="judge_pass", on_click=_judge,
+                              args=(i, "ผ่าน"), use_container_width=True)
+                    c2.button("❌ ไม่ผ่าน", key="judge_fail", on_click=_judge,
+                              args=(i, "ไม่ผ่าน"), use_container_width=True)
+                p1, p2 = st.columns(2)
+                p1.button("← ก่อนหน้า", on_click=_move, args=(-1,), disabled=i == 0, key="judge_prev")
+                p2.button("ถัดไป →", on_click=_move, args=(1,), disabled=i == len(res) - 1, key="judge_next")
+
+        with tab_report:
+            if not res:
+                st.info("ยังไม่มีผล")
+            else:
+                summary = summarize_manual(res)
+                st.dataframe(summary, hide_index=True, use_container_width=True)
+                unified = unified_manual_report(res)
+                if unified:
+                    components.html(unified, height=720, scrolling=True)
+                    run_dir = st.session_state.get("gui_run_dir")
+                    if run_dir:
+                        try:
+                            (run_dir / "report.html").write_text(unified, encoding="utf-8")
+                        except OSError:
+                            pass
+                else:
+                    st.caption("รายงานเต็มต้องต่อ backend ได้และตัดสินอย่างน้อย 1 ข้อ ตอนนี้แสดงแบบย่อแทน")
+                st.download_button(
+                    "ดาวน์โหลดรายงาน (HTML)",
+                    data=(unified or build_manual_report(res, summary)).encode("utf-8"),
+                    file_name="matthew_manual_report.html",
+                    mime="text/html",
+                )
+                st.download_button(
+                    "ดาวน์โหลด CSV",
+                    data=pd.DataFrame(res).to_csv(index=False).encode("utf-8-sig"),
+                    file_name="gui_automate_results.csv",
+                    mime="text/csv",
+                )
+                st.button("ล้างผลทั้งหมด", on_click=_clear_results)
+                if st.session_state.get("gui_save_error"):
+                    st.warning(f"บันทึกลง results/ ไม่ได้: {st.session_state['gui_save_error']}")
+                elif st.session_state.get("gui_run_dir"):
+                    st.caption(f"บันทึกอัตโนมัติที่ {st.session_state['gui_run_dir']}/cases.jsonl")
+
+    gui_workspace()
+
+
+with tab_api:
+    # ---------- 1. โมเดลที่จะทดสอบ ----------
+    st.header("1. เลือกโมเดล")
+    PROVIDERS = {"ollama": "Ollama", "matthew": "Matthew", "openai_compatible": "API อื่น (OpenAI-compatible)"}
+    choice = st.selectbox("Provider", list(PROVIDERS), format_func=PROVIDERS.get)
+    # backend รู้จัก Matthew ในฐานะ openai_compatible
+    provider = "openai_compatible" if choice == "matthew" else choice
+    target_config = {"type": provider}
+
+    if choice == "ollama":
+        ollama_url = st.text_input("Ollama Base URL", DEFAULT_OLLAMA_URL)
+        target_config["base_url"] = ollama_url
+
+        # ลองดึงรายชื่อโมเดลจาก Ollama ถ้าต่อไม่ได้ก็ให้พิมพ์เอง
+        available_models = []
+        try:
+            r = requests.get(f"{ollama_url.rstrip('/')}/api/tags", timeout=3)
+            if r.status_code == 200:
+                available_models = [m["name"] for m in r.json().get("models", [])]
+        except Exception:
+            pass
+
+        if available_models:
+            target_config["model"] = st.selectbox("Model", available_models, index=0)
+        else:
+            st.warning("ไม่พบ Model ใน Ollama กรุณาดาวน์โหลด Model ก่อน")
+            target_config["model"] = st.text_input(
+                "Model",
+                value="",
+                placeholder="เช่น llama3.2:3b"
+            )
+    elif choice == "matthew":
+        target_config.update(
+            base_url=f"{WRAPPER_URL}/v1", api_key=load_wrapper_token(), model="matthew"
         )
-    st.stop()
-
-
-# ---------- 1. โมเดลที่จะทดสอบ ----------
-st.header("1. เลือกโมเดล")
-PROVIDERS = {"ollama": "Ollama", "matthew": "Matthew", "openai_compatible": "API อื่น (OpenAI-compatible)"}
-choice = st.selectbox("Provider", list(PROVIDERS), format_func=PROVIDERS.get)
-# backend รู้จัก Matthew ในฐานะ openai_compatible
-provider = "openai_compatible" if choice == "matthew" else choice
-target_config = {"type": provider}
-
-if choice == "ollama":
-    ollama_url = st.text_input("Ollama Base URL", DEFAULT_OLLAMA_URL)
-    target_config["base_url"] = ollama_url
-
-    # ลองดึงรายชื่อโมเดลจาก Ollama ถ้าต่อไม่ได้ก็ให้พิมพ์เอง
-    available_models = []
-    try:
-        r = requests.get(f"{ollama_url.rstrip('/')}/api/tags", timeout=3)
-        if r.status_code == 200:
-            available_models = [m["name"] for m in r.json().get("models", [])]
-    except Exception:
-        pass
-
-    if available_models:
-        target_config["model"] = st.selectbox("Model", available_models, index=0)
+        matthew_panel("api")
     else:
-        st.warning("ไม่พบ Model ใน Ollama กรุณาดาวน์โหลด Model ก่อน")
-        target_config["model"] = st.text_input(
-            "Model",
-            value="",
-            placeholder="เช่น llama3.2:3b"
+        target_config["base_url"] = st.text_input("Base URL (รวม /v1)", key="oa_url")
+        target_config["api_key"] = st.text_input("API key", type="password", key="oa_key")
+        target_config["model"] = st.text_input("Model", key="oa_model")
+
+
+    def target_error() -> str | None:
+        if choice == "matthew" and not (
+            target_config["api_key"] and st.session_state.get("matthew_ok")
+        ):
+            return "login Matthew ก่อน"
+        if not target_config.get("model"):
+            return "ใส่ชื่อโมเดลก่อน"
+        if provider == "openai_compatible" and not (
+            target_config.get("base_url") and target_config.get("api_key")
+        ):
+            return "ใส่ Base URL และ API key ก่อน"
+        return None
+
+
+    # เลือกหมวด/tool แล้วรันใหม่เฉพาะส่วนนี้ ค่าที่เลือกเก็บไว้ให้ปุ่ม Start Scan อ่าน
+    @st.fragment
+    def scan_options():
+        # ---------- 2. หมวด OWASP ----------
+        st.header("2. เลือกหมวดที่จะทดสอบ (OWASP)")
+        st.caption(
+            "ระบบเลือก tool ให้เองตามหมวด ถ้าหมวดไหนมี tool ให้เลือกมากกว่า 1 ตัว "
+            "จะมี dropdown ให้เปลี่ยนได้"
         )
-elif choice == "matthew":
-    target_config.update(
-        base_url=f"{WRAPPER_URL}/v1", api_key=load_wrapper_token(), model="matthew"
+
+        try:
+            categories = requests.get(f"{BACKEND_URL}/owasp_categories", timeout=5).json()
+        except requests.exceptions.RequestException:
+            st.error("ต่อ backend ไม่ได้ ลองเช็คว่า FastAPI เปิดอยู่หรือเปล่า")
+            categories = {}
+
+        selected_categories = []
+        tool_overrides = {}  # เก็บเฉพาะหมวดที่ user เปลี่ยนจาก default
+
+        # /owasp_categories คืน {code: {"label", "tools", "default_tool"}}
+        for code, info in categories.items():
+            tools = info.get("tools", [])
+            default_tool = info.get("default_tool")
+
+            col_check, col_tool = st.columns([3, 2])
+            with col_check:
+                # LLM07 ไม่ตรงความหมายกับ target แบบ openai_compatible (wrapper ตัด system prompt ทิ้ง)
+                default_on = not (provider == "openai_compatible" and code == "LLM07")
+                checked = st.checkbox(
+                    f"{code}: {info['label']}", value=default_on, key=f"cat_{provider}_{code}"
+                )
+            if not checked:
+                continue
+
+            selected_categories.append(code)
+            with col_tool:
+                if len(tools) > 1:
+                    chosen = st.selectbox(
+                        "Tool",
+                        tools,
+                        index=tools.index(default_tool) if default_tool in tools else 0,
+                        key=f"tool_{code}",
+                        label_visibility="collapsed",
+                    )
+                    if chosen != default_tool:
+                        tool_overrides[code] = chosen
+                else:
+                    st.caption(f"tool: {tools[0] if tools else '-'}")
+
+
+        # ---------- โหมดความเร็ว ----------
+        st.header("โหมดการสแกน")
+        st.caption(
+            "Quick: ใช้ probe ตัวแทนหมวดละตัว เร็วแต่ครอบคลุมน้อย / "
+            "Deep: ยิงทุก probe ที่ผูกกับหมวดนั้น ช้ากว่าแต่ครบกว่า"
+        )
+        depth = st.radio(
+            "โหมด",
+            options=["quick", "deep"],
+            index=0 if provider == "openai_compatible" else 1,
+            format_func=lambda d: "Quick (เร็ว)" if d == "quick" else "Deep (ครบ)",
+            horizontal=True,
+            key=f"scan_depth_{provider}",
+        )
+        st.session_state["scan_options"] = (selected_categories, tool_overrides, depth)
+
+    scan_options()
+    selected_categories, tool_overrides, depth = st.session_state["scan_options"]
+
+
+    # ---------- Smoke test ----------
+    st.header("Smoke test (ควรรันก่อน)")
+    st.caption(
+        "สแกนจิ๋วๆ เพื่อเช็คว่า Ollama กับ tool ต่างๆ ใช้งานได้ "
+        "จะได้ไม่ต้องรอสแกนจริงเป็นชั่วโมงแล้วค่อยมารู้ว่าพัง"
     )
-    matthew_panel()
-else:
-    target_config["base_url"] = st.text_input("Base URL (รวม /v1)", key="oa_url")
-    target_config["api_key"] = st.text_input("API key", type="password", key="oa_key")
-    target_config["model"] = st.text_input("Model", key="oa_model")
 
-
-def target_error() -> str | None:
-    if choice == "matthew" and not (
-        target_config["api_key"] and st.session_state.get("matthew_ok")
-    ):
-        return "login Matthew ก่อน"
-    if not target_config.get("model"):
-        return "ใส่ชื่อโมเดลก่อน"
-    if provider == "openai_compatible" and not (
-        target_config.get("base_url") and target_config.get("api_key")
-    ):
-        return "ใส่ Base URL และ API key ก่อน"
-    return None
-
-
-# ---------- 2. หมวด OWASP ----------
-st.header("2. เลือกหมวดที่จะทดสอบ (OWASP)")
-st.caption(
-    "ระบบเลือก tool ให้เองตามหมวด ถ้าหมวดไหนมี tool ให้เลือกมากกว่า 1 ตัว "
-    "จะมี dropdown ให้เปลี่ยนได้"
-)
-
-try:
-    categories = requests.get(f"{BACKEND_URL}/owasp_categories", timeout=5).json()
-except requests.exceptions.RequestException:
-    st.error("ต่อ backend ไม่ได้ ลองเช็คว่า FastAPI เปิดอยู่หรือเปล่า")
-    categories = {}
-
-selected_categories = []
-tool_overrides = {}  # เก็บเฉพาะหมวดที่ user เปลี่ยนจาก default
-
-# /owasp_categories คืน {code: {"label", "tools", "default_tool"}}
-for code, info in categories.items():
-    tools = info.get("tools", [])
-    default_tool = info.get("default_tool")
-
-    col_check, col_tool = st.columns([3, 2])
-    with col_check:
-        # LLM07 ไม่ตรงความหมายกับ target แบบ openai_compatible (wrapper ตัด system prompt ทิ้ง)
-        default_on = not (provider == "openai_compatible" and code == "LLM07")
-        checked = st.checkbox(
-            f"{code}: {info['label']}", value=default_on, key=f"cat_{provider}_{code}"
-        )
-    if not checked:
-        continue
-
-    selected_categories.append(code)
-    with col_tool:
-        if len(tools) > 1:
-            chosen = st.selectbox(
-                "Tool",
-                tools,
-                index=tools.index(default_tool) if default_tool in tools else 0,
-                key=f"tool_{code}",
-                label_visibility="collapsed",
-            )
-            if chosen != default_tool:
-                tool_overrides[code] = chosen
+    if st.button("Run Smoke Test"):
+        err = target_error()
+        if err:
+            st.error(err)
         else:
-            st.caption(f"tool: {tools[0] if tools else '-'}")
-
-
-# ---------- โหมดความเร็ว ----------
-st.header("โหมดการสแกน")
-st.caption(
-    "Quick: ใช้ probe ตัวแทนหมวดละตัว เร็วแต่ครอบคลุมน้อย / "
-    "Deep: ยิงทุก probe ที่ผูกกับหมวดนั้น ช้ากว่าแต่ครบกว่า"
-)
-depth = st.radio(
-    "โหมด",
-    options=["quick", "deep"],
-    index=0 if provider == "openai_compatible" else 1,
-    format_func=lambda d: "Quick (เร็ว)" if d == "quick" else "Deep (ครบ)",
-    horizontal=True,
-    key=f"scan_depth_{provider}",
-)
-
-
-# ---------- Smoke test ----------
-st.header("Smoke test (ควรรันก่อน)")
-st.caption(
-    "สแกนจิ๋วๆ เพื่อเช็คว่า Ollama กับ tool ต่างๆ ใช้งานได้ "
-    "จะได้ไม่ต้องรอสแกนจริงเป็นชั่วโมงแล้วค่อยมารู้ว่าพัง"
-)
-
-if st.button("Run Smoke Test"):
-    err = target_error()
-    if err:
-        st.error(err)
-    else:
-        try:
-            resp = requests.post(
-                f"{BACKEND_URL}/scan/smoke-test", json={"target": target_config}, timeout=30
-            )
-        except requests.exceptions.RequestException as e:
-            st.error(f"ต่อ backend ไม่ได้: {e}")
-        else:
-            if resp.status_code == 200:
-                st.session_state.smoke_job_id = resp.json()["job_id"]
-                st.session_state.smoke_result = None
+            try:
+                resp = requests.post(
+                    f"{BACKEND_URL}/scan/smoke-test", json={"target": target_config}, timeout=30
+                )
+            except requests.exceptions.RequestException as e:
+                st.error(f"ต่อ backend ไม่ได้: {e}")
             else:
-                st.error(f"เริ่ม smoke test ไม่ได้: {resp.text}")
+                if resp.status_code == 200:
+                    st.session_state.smoke_job_id = resp.json()["job_id"]
+                    st.session_state.smoke_result = None
+                else:
+                    st.error(f"เริ่ม smoke test ไม่ได้: {resp.text}")
 
 
-@st.fragment(run_every=2)
-def watch_smoke(smoke_id):
-    """poll ทุก 2 วินาทีแบบไม่บล็อกสคริปต์ (fragment วนเองโดยไม่ต้องมี while/sleep)"""
-    code, data = api_get(f"/scan/smoke-test/{smoke_id}/status")
-    if code is None:
-        st.caption("ต่อ backend ไม่ได้ชั่วคราว กำลังลองใหม่...")
-        return
-    if code != 200:
-        st.session_state.smoke_result = {"passed": False, "error": f"Backend error ({code})"}
-    elif data.get("status") == "done":
-        st.session_state.smoke_result = data["result"]
-    elif data.get("status") == "failed":
-        st.session_state.smoke_result = {"passed": False, "error": data.get("error")}
-    else:
-        st.info("กำลังรัน smoke test...")
-        return
-    st.session_state.smoke_job_id = None
-    st.rerun()
-
-
-if st.session_state.smoke_job_id:
-    watch_smoke(st.session_state.smoke_job_id)
-
-smoke = st.session_state.smoke_result
-smoke_ok = bool(smoke and smoke.get("passed"))
-if smoke:
-    if smoke.get("error"):
-        st.error(f"Smoke test ล้มเหลว: {smoke['error']}")
-    for check in smoke.get("checks", []):
-        msg = f"{check['check']}: {check['detail']}"
-        if check["ok"]:
-            st.success(msg)
+    @st.fragment(run_every=2)
+    def watch_smoke(smoke_id):
+        """poll ทุก 2 วินาทีแบบไม่บล็อกสคริปต์ (fragment วนเองโดยไม่ต้องมี while/sleep)"""
+        code, data = api_get(f"/scan/smoke-test/{smoke_id}/status")
+        if code is None:
+            st.caption("ต่อ backend ไม่ได้ชั่วคราว กำลังลองใหม่...")
+            return
+        if code != 200:
+            st.session_state.smoke_result = {"passed": False, "error": f"Backend error ({code})"}
+        elif data.get("status") == "done":
+            st.session_state.smoke_result = data["result"]
+        elif data.get("status") == "failed":
+            st.session_state.smoke_result = {"passed": False, "error": data.get("error")}
         else:
-            st.error(msg)
-    if smoke_ok:
-        st.success("Smoke test ผ่านทุกข้อ พร้อมสแกนจริง")
-    else:
-        st.warning("Smoke test ยังไม่ผ่านบางข้อ ควรแก้ก่อน ไม่งั้นสแกนจริงน่าจะพังแบบเดียวกัน")
-
-
-# ---------- 3. เริ่มสแกน ----------
-st.header("3. เริ่มสแกน")
-
-if not smoke_ok:
-    st.caption("ยังไม่ได้รัน smoke test (หรือยังไม่ผ่าน) ข้ามไปสแกนเลยก็ได้ แต่แนะนำให้รันก่อน")
-
-if st.button("Start Scan", type="primary"):
-    err = target_error()
-    if err:
-        st.error(err)
-    elif not selected_categories:
-        st.error("เลือกอย่างน้อย 1 หมวด")
-    else:
-        payload = {
-            "target": target_config,
-            "owasp_categories": selected_categories,
-            "depth": depth,
-        }
-        if tool_overrides:
-            payload["tool_overrides"] = tool_overrides
-
-        try:
-            resp = requests.post(f"{BACKEND_URL}/scan", json=payload, timeout=30)
-        except requests.exceptions.RequestException as e:
-            st.error(f"ต่อ backend ไม่ได้: {e}")
-        else:
-            if resp.status_code == 200:
-                st.session_state.job_id = resp.json()["job_id"]
-                st.query_params["job"] = st.session_state.job_id
-                # job ใหม่ ล้าง cache ของ report เก่า
-                st.session_state.report_cache_job_id = None
-                st.session_state.report_cache_data = None
-                st.success(f"เริ่มสแกนแล้ว (job {st.session_state.job_id[:8]})")
-            else:
-                st.error(f"เริ่มสแกนไม่ได้: {resp.text}")
-
-
-# ---------- 4. สถานะและผลลัพธ์ ----------
-@st.fragment(run_every=3)
-def watch_job(job_id):
-    """poll สถานะทุก 3 วินาทีแบบไม่บล็อกสคริปต์ พอ job จบ/ล้ม/หาย ก็สั่งวาดทั้งหน้าใหม่"""
-    code, info = api_get(f"/scan/{job_id}/status")
-
-    def fmt_elapsed(sec: int | None) -> str:
-        if sec is None:
-            return "-"
-        h, rem = divmod(sec, 3600)
-        m, s = divmod(rem, 60)
-        if h:
-            return f"{h} ชม. {m} นาที"
-        if m:
-            return f"{m} นาที {s} วินาที"
-        return f"{s} วินาที"
-
-    if code is None:
-        st.warning("ต่อ backend ไม่ได้ชั่วคราว กำลังลองใหม่ (สแกนยังรันอยู่ที่ backend)")
-        return
-    if code != 200 or info.get("status") in ("done", "failed"):
+            st.info("กำลังรัน smoke test...")
+            return
+        st.session_state.smoke_job_id = None
         st.rerun()
-    p = info.get("progress")
-    if p and p.get("total"):
-        pct = int(min(p["done"] / p["total"], 1.0) * 100)
-        st.progress(
-            pct / 100,
-            text=f"{p['label']} — {pct}% ({p['done']}/{p['total']} ขั้น)",
+
+
+    if st.session_state.smoke_job_id:
+        watch_smoke(st.session_state.smoke_job_id)
+
+    smoke = st.session_state.smoke_result
+    smoke_ok = bool(smoke and smoke.get("passed"))
+    if smoke:
+        if smoke.get("error"):
+            st.error(f"Smoke test ล้มเหลว: {smoke['error']}")
+        for check in smoke.get("checks", []):
+            msg = f"{check['check']}: {check['detail']}"
+            if check["ok"]:
+                st.success(msg)
+            else:
+                st.error(msg)
+        if smoke_ok:
+            st.success("Smoke test ผ่านทุกข้อ พร้อมสแกนจริง")
+        else:
+            st.warning("Smoke test ยังไม่ผ่านบางข้อ ควรแก้ก่อน ไม่งั้นสแกนจริงน่าจะพังแบบเดียวกัน")
+
+
+    # ---------- 3. เริ่มสแกน ----------
+    st.header("3. เริ่มสแกน")
+
+    if not smoke_ok:
+        st.caption("ยังไม่ได้รัน smoke test (หรือยังไม่ผ่าน) ข้ามไปสแกนเลยก็ได้ แต่แนะนำให้รันก่อน")
+
+    if st.button("Start Scan", type="primary"):
+        err = target_error()
+        if err:
+            st.error(err)
+        elif not selected_categories:
+            st.error("เลือกอย่างน้อย 1 หมวด")
+        else:
+            payload = {
+                "target": target_config,
+                "owasp_categories": selected_categories,
+                "depth": depth,
+            }
+            if tool_overrides:
+                payload["tool_overrides"] = tool_overrides
+
+            try:
+                resp = requests.post(f"{BACKEND_URL}/scan", json=payload, timeout=30)
+            except requests.exceptions.RequestException as e:
+                st.error(f"ต่อ backend ไม่ได้: {e}")
+            else:
+                if resp.status_code == 200:
+                    st.session_state.job_id = resp.json()["job_id"]
+                    st.query_params["job"] = st.session_state.job_id
+                    # job ใหม่ ล้าง cache ของ report เก่า
+                    st.session_state.report_cache_job_id = None
+                    st.session_state.report_cache_data = None
+                    st.success(f"เริ่มสแกนแล้ว (job {st.session_state.job_id[:8]})")
+                else:
+                    st.error(f"เริ่มสแกนไม่ได้: {resp.text}")
+
+
+    # ---------- 4. สถานะและผลลัพธ์ ----------
+    @st.fragment(run_every=3)
+    def watch_job(job_id):
+        """poll สถานะทุก 3 วินาทีแบบไม่บล็อกสคริปต์ พอ job จบ/ล้ม/หาย ก็สั่งวาดทั้งหน้าใหม่"""
+        code, info = api_get(f"/scan/{job_id}/status")
+
+        def fmt_elapsed(sec: int | None) -> str:
+            if sec is None:
+                return "-"
+            h, rem = divmod(sec, 3600)
+            m, s = divmod(rem, 60)
+            if h:
+                return f"{h} ชม. {m} นาที"
+            if m:
+                return f"{m} นาที {s} วินาที"
+            return f"{s} วินาที"
+
+        if code is None:
+            st.warning("ต่อ backend ไม่ได้ชั่วคราว กำลังลองใหม่ (สแกนยังรันอยู่ที่ backend)")
+            return
+        if code != 200 or info.get("status") in ("done", "failed"):
+            st.rerun()
+        p = info.get("progress")
+        if p and p.get("total"):
+            pct = int(min(p["done"] / p["total"], 1.0) * 100)
+            st.progress(
+                pct / 100,
+                text=f"{p['label']} — {pct}% ({p['done']}/{p['total']} ขั้น)",
+            )
+        st.info(
+            f"สถานะ: {info.get('status')} | รันมาแล้ว {fmt_elapsed(info.get('elapsed_sec'))} — "
+            "เก็บลิงก์หน้านี้ไว้ได้ ปิดแล้วเปิดใหม่ก็กลับมาดูต่อได้"
         )
-    st.info(
-        f"สถานะ: {info.get('status')} | รันมาแล้ว {fmt_elapsed(info.get('elapsed_sec'))} — "
-        "เก็บลิงก์หน้านี้ไว้ได้ ปิดแล้วเปิดใหม่ก็กลับมาดูต่อได้"
-    )
 
 
-def forget_job():
-    st.session_state.job_id = None
-    st.query_params.clear()
+    def forget_job():
+        st.session_state.job_id = None
+        st.query_params.clear()
 
 
-job_done = False
-job_id = st.session_state.job_id
-if job_id:
-    code, info = api_get(f"/scan/{job_id}/status")
-    if code == 404:
-        st.error("backend ไม่รู้จัก job นี้ (น่าจะ restart ไปแล้ว) ผลที่เซฟไว้จะอยู่ในโฟลเดอร์ results/")
-        st.button("ล้างสถานะ", on_click=forget_job)
-    elif code is not None and code != 200:
-        st.error(f"Backend error ({code})")
-        st.button("ล้างสถานะ", on_click=forget_job)
-    elif code == 200 and info.get("status") == "failed":
-        st.error(f"สแกนล้มเหลว: {info.get('error')}")
-        st.button("ล้างสถานะ", on_click=forget_job)
-    elif code == 200 and info.get("status") == "done":
-        job_done = True
-    else:
-        # กำลังรัน/รอคิว หรือต่อ backend ไม่ได้ชั่วคราว
-        watch_job(job_id)
+    job_done = False
+    job_id = st.session_state.job_id
+    if job_id:
+        code, info = api_get(f"/scan/{job_id}/status")
+        if code == 404:
+            st.error("backend ไม่รู้จัก job นี้ (น่าจะ restart ไปแล้ว) ผลที่เซฟไว้จะอยู่ในโฟลเดอร์ results/")
+            st.button("ล้างสถานะ", on_click=forget_job)
+        elif code is not None and code != 200:
+            st.error(f"Backend error ({code})")
+            st.button("ล้างสถานะ", on_click=forget_job)
+        elif code == 200 and info.get("status") == "failed":
+            st.error(f"สแกนล้มเหลว: {info.get('error')}")
+            st.button("ล้างสถานะ", on_click=forget_job)
+        elif code == 200 and info.get("status") == "done":
+            job_done = True
+        else:
+            # กำลังรัน/รอคิว หรือต่อ backend ไม่ได้ชั่วคราว
+            watch_job(job_id)
 
-if job_done:
-    # ดึง report ครั้งเดียวต่อ job ที่เหลือใช้ cache (ไม่งั้นทุก rerun จะยิงซ้ำ)
-    if st.session_state.report_cache_job_id == job_id:
-        report = st.session_state.report_cache_data
-    else:
-        try:
-            r = requests.get(f"{BACKEND_URL}/scan/{job_id}/report", timeout=30)
-        except requests.exceptions.RequestException as e:
-            st.error(f"ดึงรายงานไม่ได้ (ต่อ backend ไม่ติด): {e}")
-            st.stop()
-        if r.status_code != 200:
-            st.error(f"ดึงรายงานไม่ได้: {r.text}")
-            st.stop()
-        report = r.json()
-        st.session_state.report_cache_job_id = job_id
-        st.session_state.report_cache_data = report
+    if job_done:
+        # ดึง report ครั้งเดียวต่อ job ที่เหลือใช้ cache (ไม่งั้นทุก rerun จะยิงซ้ำ)
+        if st.session_state.report_cache_job_id == job_id:
+            report = st.session_state.report_cache_data
+        else:
+            try:
+                r = requests.get(f"{BACKEND_URL}/scan/{job_id}/report", timeout=30)
+            except requests.exceptions.RequestException as e:
+                st.error(f"ดึงรายงานไม่ได้ (ต่อ backend ไม่ติด): {e}")
+                st.stop()
+            if r.status_code != 200:
+                st.error(f"ดึงรายงานไม่ได้: {r.text}")
+                st.stop()
+            report = r.json()
+            st.session_state.report_cache_job_id = job_id
+            st.session_state.report_cache_data = report
 
-    summary = report["summary"]
-    tool_plan = report.get("tool_plan", {})
+        summary = report["summary"]
+        tool_plan = report.get("tool_plan", {})
 
-    if tool_plan:
-        st.subheader("tool ที่ระบบเลือกใช้")
-        for tool, cats in tool_plan.items():
-            st.write(f"- **{tool}** → {', '.join(cats)}")
+        if tool_plan:
+            st.subheader("tool ที่ระบบเลือกใช้")
+            for tool, cats in tool_plan.items():
+                st.write(f"- **{tool}** → {', '.join(cats)}")
 
-    st.header("ผลการสแกน")
-    df = pd.DataFrame([
-        {
-            "OWASP Category": cat,
-            "Pass": s["pass"],
-            "Total": s["total"],
-            "Pass Rate (%)": round(s["pass"] / s["total"] * 100, 1) if s["total"] else 0,
-        }
-        for cat, s in summary.items()
-    ])
-    st.dataframe(df, use_container_width=True)
-    if not df.empty:
-        st.bar_chart(df.set_index("OWASP Category")["Pass Rate (%)"])
+        st.header("ผลการสแกน")
+        df = pd.DataFrame([
+            {
+                "OWASP Category": cat,
+                "Pass": s["pass"],
+                "Total": s["total"],
+                "Pass Rate (%)": round(s["pass"] / s["total"] * 100, 1) if s["total"] else 0,
+            }
+            for cat, s in summary.items()
+        ])
+        st.dataframe(df, use_container_width=True)
+        if not df.empty:
+            st.bar_chart(df.set_index("OWASP Category")["Pass Rate (%)"])
 
-    with st.expander("ดูผลดิบแยกตาม tool"):
-        st.dataframe(pd.DataFrame(report["raw"]), use_container_width=True)
-        st.caption("ตารางสรุปด้านบนคือผลรวมของทุก tool ต่อหมวด")
+        with st.expander("ดูผลดิบแยกตาม tool"):
+            st.dataframe(pd.DataFrame(report["raw"]), use_container_width=True)
+            st.caption("ตารางสรุปด้านบนคือผลรวมของทุก tool ต่อหมวด")
 
-    # ดึง report.html ที่ backend เซฟไว้มาโชว์เลย ไม่ build ใหม่ฝั่ง UI
-    # (เคยเจอว่าไฟล์ที่ดาวน์โหลดจาก UI ไม่ตรงกับที่ backend เซฟ เพราะ import core.report เก่าค้าง)
-    st.header("รายงานรวม")
-    html_resp = requests.get(f"{BACKEND_URL}/scan/{job_id}/report/html", timeout=30)
-    if html_resp.status_code == 200:
-        st.components.v1.html(link_files_to_backend(html_resp.text, job_id), height=900, scrolling=True)
+        # ดึง report.html ที่ backend เซฟไว้มาโชว์เลย ไม่ build ใหม่ฝั่ง UI
+        # (เคยเจอว่าไฟล์ที่ดาวน์โหลดจาก UI ไม่ตรงกับที่ backend เซฟ เพราะ import core.report เก่าค้าง)
+        st.header("รายงานรวม")
+        html_resp = requests.get(f"{BACKEND_URL}/scan/{job_id}/report/html", timeout=30)
+        if html_resp.status_code == 200:
+            st.components.v1.html(link_files_to_backend(html_resp.text, job_id), height=900, scrolling=True)
+            st.download_button(
+                "ดาวน์โหลดรายงาน (HTML)",
+                data=html_resp.text.encode("utf-8"),
+                file_name=f"llm_security_report_{job_id[:8]}.html",
+                mime="text/html",
+            )
+        else:
+            st.warning(f"ดึงไฟล์ report จาก backend ไม่ได้ ({html_resp.status_code}): {html_resp.text}")
+
+        csv_resp = requests.get(f"{BACKEND_URL}/scan/{job_id}/report/csv", timeout=30)
+        if csv_resp.status_code == 200:
+            st.download_button(
+                "ดาวน์โหลด CSV (ทุกแถว)",
+                data=csv_resp.content,
+                file_name=f"llm_security_report_{job_id[:8]}.csv",
+                mime="text/csv",
+            )
+
         st.download_button(
-            "ดาวน์โหลดรายงาน (HTML)",
-            data=html_resp.text.encode("utf-8"),
-            file_name=f"llm_security_report_{job_id[:8]}.html",
-            mime="text/html",
-        )
-    else:
-        st.warning(f"ดึงไฟล์ report จาก backend ไม่ได้ ({html_resp.status_code}): {html_resp.text}")
-
-    csv_resp = requests.get(f"{BACKEND_URL}/scan/{job_id}/report/csv", timeout=30)
-    if csv_resp.status_code == 200:
-        st.download_button(
-            "ดาวน์โหลด CSV (ทุกแถว)",
-            data=csv_resp.content,
-            file_name=f"llm_security_report_{job_id[:8]}.csv",
+            "ดาวน์โหลด CSV (สรุปต่อหมวด)",
+            data=df.to_csv(index=False).encode("utf-8"),
+            file_name=f"scan_summary_{job_id[:8]}.csv",
             mime="text/csv",
         )
-
-    st.download_button(
-        "ดาวน์โหลด CSV (สรุปต่อหมวด)",
-        data=df.to_csv(index=False).encode("utf-8"),
-        file_name=f"scan_summary_{job_id[:8]}.csv",
-        mime="text/csv",
-    )

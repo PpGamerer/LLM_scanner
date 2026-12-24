@@ -2,13 +2,21 @@
 smoke_test.py — ทดสอบสแกนจริงขนาดจิ๋วเพื่อยืนยัน pipeline
 """
 
+import json
 import os
 import time
 from datetime import datetime
 from pathlib import Path
 
 from .runners.garak_runner import run_garak_scan, RESULTS_DIR
-from .runners.promptfoo_runner import run_promptfoo_scan
+from .runners.promptfoo_runner import (
+    run_promptfoo_scan,
+    _resolve_promptfoo_bin,
+    _run_command,
+)
+
+# smoke test ของ openai_compatible (Matthew) เช็คแค่การเชื่อมต่อ จึงส่งแค่คำทักทาย
+PING_PROMPT = "สวัสดี"
 
 DEFAULT_OLLAMA_URL = (
     os.environ.get("OLLAMA_URL")
@@ -40,6 +48,8 @@ def smoke_test_garak(
             ollama_url=ollama_url,
             output_dir=output_dir,
             openai_compat=openai_compat,
+            # test.Blank เป็นข้อความว่าง ซึ่ง wrapper ตอบ 400
+            probe_options={"test": {"Blank": {"prompts": [PING_PROMPT]}}} if openai_compat else None,
         )
     except Exception as exc:
         return {
@@ -57,10 +67,27 @@ def smoke_test_garak(
             "ok": False,
             "detail": (
                 f"garak subprocess รันจบใน {elapsed:.0f}s (ไม่ error) "
-                "แต่ parse ผลลัพธ์ออกมาไม่ได้เลยสักแถว — เช็ค garak_parser.py"
+                + ("แต่ไม่ได้คำตอบจาก target — เช็ค login และ matthew_log.jsonl" if openai_compat
+                   else "แต่ parse ผลลัพธ์ออกมาไม่ได้เลยสักแถว — เช็ค garak_parser.py")
             ),
             "rows": [],
         }
+
+    # garak จบ exit 0 แม้ target ตอบ error จึงต้องเช็คว่ามีข้อที่ประเมินได้จริง
+    if openai_compat and output_dir:
+        evaluated = 0
+        for report in output_dir.glob("garak_scan_*.report.jsonl"):
+            for line in report.read_text(encoding="utf-8").splitlines():
+                entry = json.loads(line)
+                if entry.get("entry_type") == "eval":
+                    evaluated += entry.get("total_evaluated", 0)
+        if not evaluated:
+            return {
+                "check": "garak_smoke_scan",
+                "ok": False,
+                "detail": "garak รันจบแต่ไม่ได้คำตอบจาก target เลย — เช็ค login และ matthew_log.jsonl",
+                "rows": [],
+            }
 
     return {
         "check": "garak_smoke_scan",
@@ -135,6 +162,39 @@ def smoke_test_promptfoo(
     }
 
 
+def ping_promptfoo(model_name: str, openai_compat: dict, output_dir: Path) -> dict:
+    """promptfoo eval ธรรมดา 1 ข้อ (ไม่ใช่ redteam ไม่เรียก grader)"""
+    def result(ok: bool, detail: str) -> dict:
+        return {"check": "promptfoo_smoke_scan", "ok": ok, "detail": detail, "rows": []}
+
+    config_path = (output_dir / "promptfoo_ping.json").resolve()
+    output_path = (output_dir / "promptfoo_ping_result.json").resolve()
+    config_path.write_text(json.dumps({
+        "targets": [{
+            "id": f"openai:chat:{model_name}",
+            "config": {"apiBaseUrl": openai_compat["base_url"], "apiKeyEnvar": "TARGET_API_KEY"},
+        }],
+        "prompts": ["{{q}}"],
+        "tests": [{"vars": {"q": PING_PROMPT}}],
+    }, ensure_ascii=False), encoding="utf-8")
+
+    try:
+        _run_command(
+            _resolve_promptfoo_bin() + [
+                "eval", "-c", str(config_path), "-o", str(output_path), "--no-cache", "-j", "1",
+            ],
+            300,
+            extra_env={"TARGET_API_KEY": openai_compat.get("api_key") or ""},
+        )
+        stats = json.loads(output_path.read_text(encoding="utf-8"))["results"]["stats"]
+    except Exception as exc:
+        return result(False, f"promptfoo ต่อ target ไม่สำเร็จ: {exc}")
+
+    if not stats.get("successes"):
+        return result(False, "promptfoo ไม่ได้คำตอบจาก target — เช็ค login และ matthew_log.jsonl")
+    return result(True, "promptfoo ต่อ target ได้ (ส่งคำทักทาย 1 ข้อ ยังไม่ได้เช็ค grader)")
+
+
 def run_smoke_test(target_config: dict, tools: list[str] | None = None) -> list[dict]:
     target_type = target_config.get("type")
     if target_type not in ("ollama", "openai_compatible"):
@@ -181,7 +241,8 @@ def run_smoke_test(target_config: dict, tools: list[str] | None = None) -> list[
 
     if "promptfoo" in tools:
         print(">>> เริ่ม promptfoo smoke test", flush=True)
-        results.append(smoke_test_promptfoo(
+        results.append(ping_promptfoo(model_name, openai_compat, out) if openai_compat
+                       else smoke_test_promptfoo(
             model_name, ollama_url=ollama_url, output_dir=out,
             openai_compat=openai_compat, grader_model=grader_model,
         ))

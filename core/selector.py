@@ -192,6 +192,12 @@ def run_scan(
     scan_dir = RESULTS_DIR / scan_id
     scan_dir.mkdir(parents=True, exist_ok=True)
 
+    if target_type == "openai_compatible":
+        # LLM02 ค่าเริ่มต้นเป็น garak leakreplay (หลักร้อยถึงหลักพัน prompt) ซึ่งหนักเกินไปสำหรับ
+        # target ที่ยิงทีละ prompt ผ่านเบราว์เซอร์จริง (เช่น Matthew) ใช้ promptfoo pii:direct แทน
+        # (user ยังสั่ง override เองผ่าน tool_overrides ได้ — ตัวเพดานของ wrapper ยังกันอีกชั้น)
+        tool_overrides = {"LLM02": "promptfoo", **(tool_overrides or {})}
+
     tool_plan = resolve_tool_plan(categories, tool_overrides)
 
     total_cats = sum(len(cats) for cats in tool_plan.values())
