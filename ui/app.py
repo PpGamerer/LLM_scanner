@@ -32,10 +32,11 @@ def link_files_to_backend(html_text: str, job_id: str) -> str:
 DEFAULT_OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 WRAPPER_URL = os.environ.get("WRAPPER_URL", "http://localhost:8100").rstrip("/")
 NOVNC_URL = os.environ.get("NOVNC_URL", "").rstrip("/")  # มีค่าเฉพาะตอนรันใน Docker
-# ผลที่ยิงเองบันทึกที่ results/manual/<เวลา>/cases.jsonl (ใน Docker คือ /app/results ที่ mount ไว้)
-MANUAL_DIR = Path(
+# ผลที่ยิงเองบันทึกที่ results/<วันที่_เวลา>_matthew_manual/cases.jsonl (แพทเทิร์นเดียวกับโฟลเดอร์สแกน
+# <วันที่_เวลา>_<โมเดล>) ใน Docker คือ /app/results ที่ mount ไว้
+RESULTS_ROOT = Path(
     os.environ.get("RESULTS_DIR") or Path(__file__).resolve().parent.parent / "results"
-) / "manual"
+)
 TOKEN_FILE = Path(
     os.environ.get("MATTHEW_TOKEN_FILE")
     or Path(__file__).resolve().parent.parent / "wrapper" / ".wrapper_token"
@@ -244,7 +245,7 @@ def persist_manual(rows: list[dict]):
     try:
         run_dir = st.session_state.get("gui_run_dir")
         if run_dir is None:
-            run_dir = MANUAL_DIR / time.strftime("%Y%m%d_%H%M%S")
+            run_dir = RESULTS_ROOT / f"{time.strftime('%Y%m%d_%H%M%S')}_matthew_manual"
             run_dir.mkdir(parents=True, exist_ok=True)
             st.session_state["gui_run_dir"] = run_dir
         lines = [
@@ -645,7 +646,7 @@ with tab_api:
                         "Tool",
                         tools,
                         index=tools.index(default_tool) if default_tool in tools else 0,
-                        key=f"tool_{code}",
+                        key=f"tool_{provider}_{code}",
                         label_visibility="collapsed",
                     )
                     if chosen != default_tool:

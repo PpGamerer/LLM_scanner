@@ -1,0 +1,7 @@
+# ข้อมูลจากการสแกนจริง ห้ามขึ้น GitHub
+cases.jsonl
+my_cases.jsonl
+verdict_*.csv
+team_report.*
+payload_report.*
+__pycache__/
