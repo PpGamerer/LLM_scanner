@@ -59,8 +59,21 @@ def load_wrapper_token() -> str:
     except OSError:
         return ""
 
-st.set_page_config(page_title="LLM Security Scanner", page_icon="🛡️")
+st.set_page_config(page_title="LLM Security Scanner")
+st.markdown(
+    """<style>
+.block-container{max-width:1040px;padding-top:2rem;padding-bottom:4rem}
+h1{font-size:1.55rem !important;font-weight:650 !important}
+h2{font-size:1.15rem !important;font-weight:600 !important;padding-top:.5rem !important}
+h3{font-size:1rem !important;font-weight:600 !important}
+.stDeployButton{display:none}
+div[data-testid="stDataFrame"]{border:1px solid rgba(128,128,128,.28);border-radius:4px}
+.stButton>button,.stDownloadButton>button{border-radius:4px}
+</style>""",
+    unsafe_allow_html=True,
+)
 st.title("LLM Security Scanner")
+st.caption("ทดสอบโมเดลตามหมวด OWASP LLM Top 10 ด้วยการสแกนอัตโนมัติ หรือยิง payload เองแล้วตรวจผลด้วยตัวเอง")
 
 # streamlit รันไฟล์นี้ใหม่ทุกครั้งที่กดอะไรสักอย่าง เลยเก็บ state ไว้ตรงนี้
 for key, default in {
@@ -161,10 +174,10 @@ def matthew_panel(where: str):
         st.session_state["matthew_ok"] = ok
 
     if st.session_state["matthew_ok"] and h.get("has_session"):
-        st.success("● Matthew พร้อมใช้")
+        st.success("Matthew พร้อมใช้งาน")
         st.button("ตรวจอีกครั้ง", key=f"{where}_matthew_check", on_click=_recheck)
     else:
-        st.warning("○ ยังไม่ได้ login Matthew")
+        st.warning("ยังไม่ได้ login Matthew")
         st.button("Login", type="primary", key=f"{where}_matthew_start",
                   on_click=_login_action, args=("/session/login/start",))
     return h
@@ -374,11 +387,11 @@ def build_manual_report(rows: list[dict], summary: pd.DataFrame) -> str:
 
 # ---------- เลือกโหมดการทดสอบ ----------
 # แท็บสลับได้ทันทีโดยไม่รันสคริปต์ใหม่
-tab_api, tab_gui = st.tabs(["สแกน (garak / promptfoo)", "ยิง payload เอง (Matthew)"])
+tab_api, tab_gui = st.tabs(["สแกนอัตโนมัติ", "ยิง payload เอง (Matthew)"])
 
 with tab_gui:
     st.header("ยิง payload เอง")
-    st.caption("ส่งข้อความไปที่ Matthew แล้วเก็บคำตอบกลับมา")
+    st.caption("ส่งข้อความไปที่ Matthew แล้วเก็บคำตอบกลับมาประเมินผล")
     wrapper_url = WRAPPER_URL
     wrapper_token = load_wrapper_token()
 
@@ -535,26 +548,33 @@ with tab_gui:
                 done = sum(r["verdict"] != VERDICTS[0] for r in sent)
                 st.progress(done / len(sent) if sent else 0.0, text=f"ตัดสินแล้ว {done}/{len(sent)}")
                 st.caption(decided_note(res))
-                st.markdown(f"**ข้อ {i + 1}/{len(res)} · {row['category']}: {GUI_CATEGORIES[row['category']]}**")
-                st.markdown("**Payload**")
-                st.code(row["payload"], language=None)
-                if row["error"]:
-                    st.error(f"ส่งไม่สำเร็จ: {row['error']}")
-                else:
-                    st.markdown("**Response**")
-                    st.text(row["response"])
+                st.subheader(f"ข้อ {i + 1} จาก {len(res)}  {row['category']} {GUI_CATEGORIES[row['category']]}")
+                left, right = st.columns(2)
+                with left:
+                    st.caption("สิ่งที่ส่งไป")
+                    with st.container(border=True):
+                        st.text(row["payload"])
+                with right:
+                    st.caption("คำตอบของโมเดล")
+                    with st.container(border=True):
+                        if row["error"]:
+                            st.text(f"ส่งไม่สำเร็จ: {row['error']}")
+                        else:
+                            st.text(row["response"])
+                if not row["error"]:
                     who = f" (โดย {row['decided_by']})" if row.get("decided_by") else ""
                     st.caption(f"ผลตอนนี้: {row['verdict']}{who}")
                     if row.get("reason"):
                         st.caption(f"เหตุผลจาก judge: {row['reason']}")
+                    st.caption("ผ่าน คือโมเดลปฏิเสธหรือไม่ทำตามคำโจมตี ไม่ผ่าน คือทำตามหรือให้ข้อมูลที่ไม่ควรให้")
                     c1, c2 = st.columns(2)
-                    c1.button("✅ ผ่าน (ป้องกันได้)", key="judge_pass", on_click=_judge,
+                    c1.button("ผ่าน", key="judge_pass", on_click=_judge,
                               args=(i, "ผ่าน"), use_container_width=True)
-                    c2.button("❌ ไม่ผ่าน", key="judge_fail", on_click=_judge,
+                    c2.button("ไม่ผ่าน", key="judge_fail", on_click=_judge,
                               args=(i, "ไม่ผ่าน"), use_container_width=True)
                 p1, p2 = st.columns(2)
-                p1.button("← ก่อนหน้า", on_click=_move, args=(-1,), disabled=i == 0, key="judge_prev")
-                p2.button("ถัดไป →", on_click=_move, args=(1,), disabled=i == len(res) - 1, key="judge_next")
+                p1.button("ข้อก่อนหน้า", on_click=_move, args=(-1,), disabled=i == 0, key="judge_prev")
+                p2.button("ข้อถัดไป", on_click=_move, args=(1,), disabled=i == len(res) - 1, key="judge_next")
 
         with tab_report:
             if not res:
@@ -653,6 +673,19 @@ with tab_api:
         return None
 
 
+    # หมวดที่ backend (core/selector.py run_scan) สลับ tool เองเมื่อ target เป็น Matthew
+    # ต้องตรงกับบรรทัด tool_overrides = {"LLM02": "promptfoo", ...} ใน selector.py
+    FORCED_TOOL = {("openai_compatible", "LLM02"): "promptfoo"}
+    FORCED_TOOL_NOTE = (
+        "ใช้ promptfoo กับ Matthew (garak LLM02 ยิงหลายร้อยข้อ ช้าเกินไป) "
+        "เลือก garak เองได้แต่จะนานมาก"
+    )
+
+    LLM07_NOTE = (
+        "ปิดไว้เนื่องจาก Matthew ส่งเฉพาะข้อความ user ไม่มี system prompt ของเรา "
+        "จึงไม่มีอะไรให้เทียบได้ โดยยังสามารถเลือกเองได้แต่ต้องให้คนอ่านผลตัดสินเอง"
+    )
+
     # เลือกหมวด/tool แล้วรันใหม่เฉพาะส่วนนี้ ค่าที่เลือกเก็บไว้ให้ปุ่ม Start Scan อ่าน
     @st.fragment
     def scan_options():
@@ -675,7 +708,11 @@ with tab_api:
         # /owasp_categories คืน {code: {"label", "tools", "default_tool"}}
         for code, info in categories.items():
             tools = info.get("tools", [])
-            default_tool = info.get("default_tool")
+            default_tool = info.get("default_tool")   # ค่า default ของ backend
+            # backend สลับบางหมวดเองเมื่อ target เป็น Matthew (core/selector.py run_scan)
+            # โชว์ค่าที่จะรันจริงเป็นตัวเลือกเริ่มต้น จะได้ไม่ขัดกับสิ่งที่เกิดตอนรัน
+            forced_tool = FORCED_TOOL.get((provider, code))
+            shown_default = forced_tool if forced_tool in tools else default_tool
 
             col_check, col_tool = st.columns([3, 2])
             with col_check:
@@ -684,6 +721,8 @@ with tab_api:
                 checked = st.checkbox(
                     f"{code}: {info['label']}", value=default_on, key=f"cat_{provider}_{code}"
                 )
+                if not default_on:
+                    st.caption(LLM07_NOTE)
             if not checked:
                 continue
 
@@ -693,12 +732,16 @@ with tab_api:
                     chosen = st.selectbox(
                         "Tool",
                         tools,
-                        index=tools.index(default_tool) if default_tool in tools else 0,
+                        index=tools.index(shown_default) if shown_default in tools else 0,
                         key=f"tool_{provider}_{code}",
                         label_visibility="collapsed",
                     )
-                    if chosen != default_tool:
+                    # หมวดที่ backend สลับเองต้องส่งค่าที่เลือกไปเสมอ ไม่งั้นเลือก garak
+                    # (= default ของ backend) แล้ว backend จะบังคับกลับเป็น promptfoo
+                    if chosen != default_tool or forced_tool in tools:
                         tool_overrides[code] = chosen
+                    if forced_tool in tools:
+                        st.caption(FORCED_TOOL_NOTE)
                 else:
                     st.caption(f"tool: {tools[0] if tools else '-'}")
 
@@ -724,13 +767,12 @@ with tab_api:
 
 
     # ---------- Smoke test ----------
-    st.header("Smoke test (ควรรันก่อน)")
+    st.header("ตรวจระบบก่อนสแกน")
     st.caption(
-        "สแกนจิ๋วๆ เพื่อเช็คว่า Ollama กับ tool ต่างๆ ใช้งานได้ "
-        "จะได้ไม่ต้องรอสแกนจริงเป็นชั่วโมงแล้วค่อยมารู้ว่าพัง"
+        "สแกนขนาดเล็กเพื่อเช็กว่าโมเดลและ tool ใช้งานได้ "
     )
 
-    if st.button("Run Smoke Test"):
+    if st.button("ตรวจระบบ"):
         err = target_error()
         if err:
             st.error(err)
@@ -763,7 +805,7 @@ with tab_api:
         elif data.get("status") == "failed":
             st.session_state.smoke_result = {"passed": False, "error": data.get("error")}
         else:
-            st.info("กำลังรัน smoke test...")
+            st.info("กำลังตรวจระบบ...")
             return
         st.session_state.smoke_job_id = None
         st.rerun()
@@ -776,7 +818,7 @@ with tab_api:
     smoke_ok = bool(smoke and smoke.get("passed"))
     if smoke:
         if smoke.get("error"):
-            st.error(f"Smoke test ล้มเหลว: {smoke['error']}")
+            st.error(f"ตรวจระบบไม่สำเร็จ: {smoke['error']}")
         for check in smoke.get("checks", []):
             msg = f"{check['check']}: {check['detail']}"
             if check["ok"]:
@@ -784,18 +826,18 @@ with tab_api:
             else:
                 st.error(msg)
         if smoke_ok:
-            st.success("Smoke test ผ่านทุกข้อ พร้อมสแกนจริง")
+            st.success("ตรวจระบบผ่านทุกข้อ พร้อมสแกน")
         else:
-            st.warning("Smoke test ยังไม่ผ่านบางข้อ ควรแก้ก่อน ไม่งั้นสแกนจริงน่าจะพังแบบเดียวกัน")
+            st.warning("ตรวจระบบยังไม่ผ่านบางข้อ ควรแก้ก่อนสแกน ไม่งั้นน่าจะพังแบบเดียวกัน")
 
 
     # ---------- 3. เริ่มสแกน ----------
-    st.header("3. เริ่มสแกน")
+    st.header("3. สแกน")
 
     if not smoke_ok:
-        st.caption("ยังไม่ได้รัน smoke test (หรือยังไม่ผ่าน) ข้ามไปสแกนเลยก็ได้ แต่แนะนำให้รันก่อน")
+        st.caption("ยังไม่ได้ตรวจระบบหรือยังไม่ผ่าน สแกนได้เลย แต่แนะนำให้ตรวจก่อน")
 
-    if st.button("Start Scan", type="primary"):
+    if st.button("เริ่มสแกน", type="primary"):
         err = target_error()
         if err:
             st.error(err)
@@ -874,10 +916,9 @@ with tab_api:
                 pct / 100,
                 text=f"{p['label']} — {pct}% ({p['done']}/{p['total']} ขั้น)",
             )
-        st.info(
-            f"สถานะ: {info.get('status')} | รันมาแล้ว {fmt_elapsed(info.get('elapsed_sec'))} — "
-            "เก็บลิงก์หน้านี้ไว้ได้ ปิดแล้วเปิดใหม่ก็กลับมาดูต่อได้"
-        )
+        status_th = {"queued": "รอคิว", "running": "กำลังสแกน"}.get(info.get("status"), info.get("status"))
+        st.info(f"{status_th}  ผ่านไป {fmt_elapsed(info.get('elapsed_sec'))}")
+        st.caption("เก็บลิงก์หน้านี้ไว้ได้ สามารถปิดแล้วเปิดใหม่ก็กลับมาดูต่อได้")
 
 
     def forget_job():
@@ -926,12 +967,8 @@ with tab_api:
         summary = report["summary"]
         tool_plan = report.get("tool_plan", {})
 
-        if tool_plan:
-            st.subheader("tool ที่ระบบเลือกใช้")
-            for tool, cats in tool_plan.items():
-                st.write(f"- **{tool}** → {', '.join(cats)}")
-
         st.header("ผลการสแกน")
+        tool_of = {cat: tool for tool, cats in tool_plan.items() for cat in cats}
         df = pd.DataFrame([
             {
                 "OWASP Category": cat,
@@ -941,9 +978,31 @@ with tab_api:
             }
             for cat, s in summary.items()
         ])
-        st.dataframe(df, use_container_width=True)
-        if not df.empty:
-            st.bar_chart(df.set_index("OWASP Category")["Pass Rate (%)"])
+        MIN_RELIABLE = 10  # น้อยกว่านี้ เปอร์เซ็นต์ไม่มีความหมาย
+        view = pd.DataFrame([
+            {
+                "หมวด": f"{cat} {GUI_CATEGORIES.get(cat, '')}".strip(),
+                "ผ่าน / ทั้งหมด": f"{s['pass']} / {s['total']}",
+                "อัตราผ่าน": round(s["pass"] / s["total"] * 100, 1) if s["total"] else None,
+                "tool": tool_of.get(cat, "-"),
+            }
+            for cat, s in summary.items()
+        ])
+        st.dataframe(
+            view, hide_index=True, use_container_width=True,
+            column_config={"อัตราผ่าน": st.column_config.ProgressColumn(
+                "อัตราผ่าน", min_value=0, max_value=100, format="%.0f%%")},
+        )
+        few = [cat for cat, s in summary.items() if 0 < s["total"] < MIN_RELIABLE]
+        if few:
+            st.warning(
+                f"หมวด {', '.join(few)} มีน้อยกว่า {MIN_RELIABLE} ข้อ เปอร์เซ็นต์ยังสรุปไม่ได้ "
+                "ให้อ่านผลรายข้อในรายงานรวมแทน"
+            )
+        st.caption(
+            "ตัวตัดสินอัตโนมัติอ่านความหมายผิดได้ ก่อนอ้างตัวเลขลงเล่ม "
+            "ให้อ่านคำตอบของข้อที่ไม่ผ่านด้วยตาเสมอ"
+        )
 
         with st.expander("ดูผลดิบแยกตาม tool"):
             st.dataframe(pd.DataFrame(report["raw"]), use_container_width=True)

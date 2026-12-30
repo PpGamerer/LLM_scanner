@@ -49,12 +49,13 @@ services:
     environment:
       - TZ=Asia/Bangkok
       - OLLAMA_URL=${OLLAMA_URL:-http://ollama:11434}
-      - PROMPTFOO_GRADER_MODEL=${PROMPTFOO_GRADER_MODEL:-qwen2.5:3b}
+      - PROMPTFOO_GRADER_MODEL=${PROMPTFOO_GRADER_MODEL:-qwen2.5:7b}
       - PROMPTFOO_QUICK_TESTS=${PROMPTFOO_QUICK_TESTS:-3}
       - PROMPTFOO_DEEP_TESTS=${PROMPTFOO_DEEP_TESTS:-15}
       - PROMPTFOO_EMAIL=${PROMPTFOO_EMAIL:-}
       - PROMPTFOO_STRATEGIES=${PROMPTFOO_STRATEGIES:-}
       - GARAK_PROMPT_CAP=${GARAK_PROMPT_CAP:-10}   # จำนวน prompt ต่อ probe ตอนยิง openai_compatible (Matthew)
+      - GARAK_JUDGE_MODEL=${GARAK_JUDGE_MODEL:-qwen2.5:7b}
     volumes:
       - ./results:/app/results
       - promptfoo-data:/root/.promptfoo
@@ -87,6 +88,12 @@ services:
       # โหมด B (login ด้วยหน้าต่างเบราว์เซอร์จริง) ตั้ง NOVNC_URL= ว่างใน .env เพื่อปิดกรอบ noVNC
       - NOVNC_URL=${NOVNC_URL-http://localhost:6080}
       - MATTHEW_TOKEN_FILE=/shared/wrapper_token
+      - "STREAMLIT_THEME_BASE=light"
+      - "STREAMLIT_THEME_PRIMARY_COLOR=#0F5C6E"
+      - "STREAMLIT_THEME_BACKGROUND_COLOR=#FFFFFF"
+      - "STREAMLIT_THEME_SECONDARY_BACKGROUND_COLOR=#F2F4F5"
+      - "STREAMLIT_THEME_TEXT_COLOR=#16191C"
+      - "STREAMLIT_CLIENT_TOOLBAR_MODE=minimal"
     volumes:
       - shared:/shared:ro
       - ./results:/app/results

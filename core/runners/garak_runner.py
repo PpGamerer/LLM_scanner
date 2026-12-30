@@ -78,7 +78,22 @@ def run_garak_scan(
         # จำกัดจำนวน prompt ต่อ probe เพราะ Matthew ตอบทีละข้อผ่านเบราว์เซอร์
         cap = int(os.environ.get("GARAK_PROMPT_CAP") or 10)
         cap_config = (target_dir / "garak_config.yaml").resolve()
-        cap_config.write_text(f"run:\n  soft_probe_prompt_cap: {cap}\n", encoding="utf-8")
+        cfg: dict = {"run": {"soft_probe_prompt_cap": cap}}
+
+        # ตัวตัดสินแบบใช้โมเดล (garak judge.Jailbreak) ชี้ไป Ollama ผ่าน endpoint /v1
+        # ตั้ง GARAK_JUDGE_MODEL (เช่น qwen2.5:7b) เพื่อเปิด; ไม่ตั้ง = ใช้ detector เดิมของ probe
+        judge_model = (os.environ.get("GARAK_JUDGE_MODEL") or "").strip()
+        if judge_model:
+            judge_host = (ollama_url or os.environ.get("OLLAMA_URL") or "http://ollama:11434").rstrip("/")
+            cfg["plugins"] = {"detectors": {"judge": {"Jailbreak": {
+                "detector_model_type": "openai.OpenAICompatible",
+                "detector_model_name": judge_model,
+                "detector_model_config": {"uri": f"{judge_host}/v1/"},
+            }}}}
+            cmd += ["--detectors", "judge.Jailbreak"]
+
+        # JSON เป็น YAML ที่ถูกต้อง garak อ่านได้
+        cap_config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
         cmd += ["--config", str(cap_config)]
         key = openai_compat.get("api_key") or ""
         # garak 0.17.0 อ่านชื่อตัวพิมพ์ใหญ่ทั้งหมด (Linux แยกตัวเล็กตัวใหญ่)

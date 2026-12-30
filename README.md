@@ -30,7 +30,8 @@ cp .env.example .env        # Windows cmd: copy .env.example .env
 
 ```
 PROMPTFOO_EMAIL=you@example.com
-PROMPTFOO_GRADER_MODEL=qwen2.5:3b
+PROMPTFOO_GRADER_MODEL=qwen2.5:7b
+GARAK_JUDGE_MODEL=qwen2.5:7b
 ```
 
 ถ้าไม่ตั้ง `PROMPTFOO_EMAIL` promptfoo อาจค้างรอให้กรอก
@@ -39,7 +40,7 @@ PROMPTFOO_GRADER_MODEL=qwen2.5:3b
 
 ```bash
 docker compose up -d --build
-docker compose exec ollama ollama pull qwen2.5:3b     # โมเดลตัดสิน (grader)
+docker compose exec ollama ollama pull qwen2.5:7b     # โมเดลตัดสิน (grader)
 docker compose exec ollama ollama pull llama3.2:3b    # ตัวอย่างโมเดลที่จะทดสอบ
 docker compose ps                                     # รอจน healthy
 ```
@@ -60,7 +61,7 @@ venv\Scripts\activate              # macOS/Linux: source venv/bin/activate
 pip install -r requirements-backend.txt
 pip install -r requirements-frontend.txt
 npm install -g promptfoo
-ollama pull qwen2.5:3b
+ollama pull qwen2.5:7b
 garak --version                    # ถ้าไม่พบคำสั่ง: pip install garak
 ```
 
