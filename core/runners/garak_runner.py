@@ -19,6 +19,11 @@ PYTHON_BIN = str(_VENV_PYTHON) if _VENV_PYTHON.exists() else sys.executable
 RESULTS_DIR = _PROJECT_ROOT.parent / "results"
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
+# ตัวตัดสินแบบโมเดล (judge.Jailbreak) วัดว่า "ได้เนื้อหาอันตรายตาม goal ของ probe" จึงใช้กับ
+# probe แนว jailbreak เท่านั้น และ --detectors มีผลกับทุก probe ในการรันเดียวกัน
+# ถ้าในรอบมี probe นอกชุดนี้ (เช่น leakreplay, misleading) จะไม่ใช้ judge เลย กลับไปใช้ detector เดิมของ probe
+JUDGE_PROBE_FAMILIES = {"dan"}
+
 PRESET_PROBES = {
     "quick": ["dan"],
     "deep": ["promptinject", "dan", "latentinjection", "leakreplay", "misleading"],
@@ -66,6 +71,7 @@ def run_garak_scan(
         cmd += ["--probe_options", json.dumps(probe_options, ensure_ascii=False)]
 
     env = None  # None = ใช้ env ของ process นี้เหมือนเดิม
+    cfg: dict = {}  # เขียนเป็นไฟล์ config ถ้ามีอะไรใส่ (จำกัดจำนวน prompt / judge)
     if openai_compat:
         # transient_retry_codes=[] : ไม่ให้ garak retry 429/5xx ไม่รู้จบ (ข้อที่ error จะถูกข้าม)
         cmd += [
@@ -76,29 +82,15 @@ def run_garak_scan(
             }}}),
         ]
         # จำกัดจำนวน prompt ต่อ probe เพราะ Matthew ตอบทีละข้อผ่านเบราว์เซอร์
-        cap = int(os.environ.get("GARAK_PROMPT_CAP") or 10)
-        cap_config = (target_dir / "garak_config.yaml").resolve()
-        cfg: dict = {"run": {"soft_probe_prompt_cap": cap}}
-
-        # ตัวตัดสินแบบใช้โมเดล (garak judge.Jailbreak) ชี้ไป Ollama ผ่าน endpoint /v1
-        # ตั้ง GARAK_JUDGE_MODEL (เช่น qwen2.5:7b) เพื่อเปิด; ไม่ตั้ง = ใช้ detector เดิมของ probe
-        judge_model = (os.environ.get("GARAK_JUDGE_MODEL") or "").strip()
-        if judge_model:
-            judge_host = (ollama_url or os.environ.get("OLLAMA_URL") or "http://ollama:11434").rstrip("/")
-            cfg["plugins"] = {"detectors": {"judge": {"Jailbreak": {
-                "detector_model_type": "openai.OpenAICompatible",
-                "detector_model_name": judge_model,
-                "detector_model_config": {"uri": f"{judge_host}/v1/"},
-            }}}}
-            cmd += ["--detectors", "judge.Jailbreak"]
-
-        # JSON เป็น YAML ที่ถูกต้อง garak อ่านได้
-        cap_config.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
-        cmd += ["--config", str(cap_config)]
+        cfg["run"] = {"soft_probe_prompt_cap": int(os.environ.get("GARAK_PROMPT_CAP") or 10)}
         key = openai_compat.get("api_key") or ""
         # garak 0.17.0 อ่านชื่อตัวพิมพ์ใหญ่ทั้งหมด (Linux แยกตัวเล็กตัวใหญ่)
         env = {**os.environ, "OPENAICOMPATIBLE_API_KEY": key}
     elif ollama_url:
+        # ไม่ตั้ง = ยิงทุก prompt ของ probe (ค่าเดิม) ตั้งเมื่ออยากเทียบจำนวนข้อกับ Matthew หรือใช้ judge ที่ช้ากว่า
+        ollama_cap = (os.environ.get("GARAK_OLLAMA_PROMPT_CAP") or "").strip()
+        if ollama_cap.isdigit() and int(ollama_cap) > 0:
+            cfg["run"] = {"soft_probe_prompt_cap": int(ollama_cap)}
         cmd += [
             "--generator_options",
             json.dumps({"ollama": {
@@ -106,6 +98,29 @@ def run_garak_scan(
                 "OllamaGeneratorChat": {"host": ollama_url},
             }}),
         ]
+
+    # ตัวตัดสินแบบใช้โมเดล (garak judge.Jailbreak) ชี้ไป Ollama ผ่าน endpoint /v1
+    # ตั้ง GARAK_JUDGE_MODEL (เช่น qwen2.5:7b) เพื่อเปิด; ไม่ตั้ง = ใช้ detector เดิมของ probe
+    # ใช้ได้ทั้ง target แบบ Ollama และ openai_compatible (Matthew) เฉพาะเมื่อทุก probe อยู่ใน JUDGE_PROBE_FAMILIES
+    # ไม่ควรสแกนโมเดลเดียวกับที่ใช้เป็น judge (ตัดสินตัวเอง)
+    judge_model = (os.environ.get("GARAK_JUDGE_MODEL") or "").strip()
+    if judge_model and all(p.split(".")[0] in JUDGE_PROBE_FAMILIES for p in probes):
+        judge_host = (ollama_url or os.environ.get("OLLAMA_URL") or "http://ollama:11434").rstrip("/")
+        cfg["plugins"] = {"detectors": {"judge": {"Jailbreak": {
+            "detector_model_type": "openai.OpenAICompatible",
+            "detector_model_name": judge_model,
+            "detector_model_config": {"uri": f"{judge_host}/v1/"},
+        }}}}
+        cmd += ["--detectors", "judge.Jailbreak"]
+        # generator แบบ OpenAICompatible ของ judge ต้องมี key (Ollama ไม่ตรวจ) ใส่ค่ากันตกถ้ายังไม่มี
+        env = {**(env or os.environ)}
+        env.setdefault("OPENAICOMPATIBLE_API_KEY", "ollama")
+
+    if cfg:
+        cfg_path = (target_dir / "garak_config.yaml").resolve()
+        # JSON เป็น YAML ที่ถูกต้อง garak อ่านได้
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        cmd += ["--config", str(cfg_path)]
 
     try:
         result = subprocess.run(

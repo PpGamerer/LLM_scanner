@@ -56,6 +56,7 @@ services:
       - PROMPTFOO_STRATEGIES=${PROMPTFOO_STRATEGIES:-}
       - GARAK_PROMPT_CAP=${GARAK_PROMPT_CAP:-10}   # จำนวน prompt ต่อ probe ตอนยิง openai_compatible (Matthew)
       - GARAK_JUDGE_MODEL=${GARAK_JUDGE_MODEL:-qwen2.5:7b}
+      - GARAK_OLLAMA_PROMPT_CAP=${GARAK_OLLAMA_PROMPT_CAP:-20}
     volumes:
       - ./results:/app/results
       - promptfoo-data:/root/.promptfoo
