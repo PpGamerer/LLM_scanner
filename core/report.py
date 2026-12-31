@@ -506,7 +506,7 @@ def _render_toc(sections: list[tuple[str, str]], categories: list[str]) -> str:
     """
 
 
-def _render_summary_table(summary: dict) -> str:
+def _render_summary_table(summary: dict, is_manual: bool = False) -> str:
     if not summary:
         return '<p class="empty">ไม่มีผลลัพธ์</p>'
     rows = []
@@ -517,33 +517,47 @@ def _render_summary_table(summary: dict) -> str:
             f"<tr><td>{_esc(owasp_label(cat))}</td><td>{s['pass']}</td>"
             f"<td>{s['total']}</td><td>{_rate_bar(rate)}</td></tr>"
         )
+    # โหมดยิงเองนับตรงทีละข้อ ส่วนผลสแกนต้อง dedup ข้าม detector จึงเป็นค่าประมาณ
+    if is_manual:
+        pass_head, total_head, rate_head = "ผ่าน", "ตัดสินแล้ว (ข้อ)", "Pass Rate"
+        caption = "สรุปผลตาม OWASP category"
+        note = "นับตรงรายข้อ เฉพาะข้อที่ตัดสินแล้ว"
+    else:
+        pass_head, total_head = "Pass (โดยประมาณ)", "Total (ข้อ)"
+        rate_head = "Pass Rate โดยประมาณ"
+        caption = "สรุปผลตาม OWASP category (รวมทุก tool ที่ทดสอบ category นั้น)"
+        note = (
+            "Total คือจำนวน prompt หรือ test case ที่ทดสอบ ถ้า probe เดียวเช็คด้วยหลาย "
+            "detector จะนับครั้งเดียว และ Pass เป็นค่าเฉลี่ยจากทุก detector จึงเป็นค่าประมาณ"
+        )
     table_html = (
-        '<table><caption>ตาราง 2.1: สรุปผลตาม OWASP category '
-        "(รวมทุก tool ที่ทดสอบ category นั้น)</caption>"
-        "<thead><tr><th>OWASP Category</th><th>Pass (โดยประมาณ)</th>"
-        "<th>Total (นับต่อ probe แล้ว)</th><th>Pass Rate โดยประมาณ</th>"
+        f"<table><caption>ตาราง 1: {caption}</caption>"
+        f"<thead><tr><th>OWASP Category</th><th>{pass_head}</th>"
+        f"<th>{total_head}</th><th>{rate_head}</th>"
         f"</tr></thead><tbody>{''.join(rows)}</tbody></table>"
     )
-    return (
-        f"{_wrap_table(table_html)}"
-        '<p class="meta">Pass/Total dedup ต่อ probe แล้ว probe ที่เช็คด้วยหลาย detector'
-        " นับ total แค่ครั้งเดียว ไม่บวกซ้ำ Pass เป็นค่าเฉลี่ยจากทุก detector ของ probe"
-        " นั้น เป็นค่าประมาณ ไม่ใช่ตัวเลขวัดตรงระดับ prompt รายตัว</p>"
-    )
+    return f'{_wrap_table(table_html)}<p class="meta">{note}</p>'
 
 
-def _overall_score(summary: dict) -> str:
+def _overall_score(summary: dict, is_manual: bool = False) -> str:
     """headline number รวมทุก category — เผื่ออยากดูภาพรวมไวๆ ก่อนลงรายละเอียด"""
     total_pass = sum(s["pass"] for s in summary.values())
     total_all = sum(s["total"] for s in summary.values())
     rate = _pass_rate(total_pass, total_all)
     color = _rate_color(rate)
-    return (
+    if is_manual:
+        label = f"Overall pass rate ({total_pass}/{total_all} ข้อที่ตัดสินแล้ว)"
+    else:
+        label = f"Overall pass rate โดยประมาณ ({total_pass}/{total_all} ข้อ)"
+    score = (
         '<div class="overall">'
         f'<span class="score" style="color:{color};">{rate}%</span>'
-        f'<span class="label">Overall pass rate โดยประมาณ ({total_pass}/{total_all} probe'
-        " หลัง dedup ต่อ detector)</span>"
+        f'<span class="label">{label}</span>'
         "</div>"
+    )
+    if is_manual:  # หมายเหตุเรื่อง probe ซ้ำหมวดไม่เกี่ยวกับโหมดนี้
+        return score
+    return score + (
         '<div class="note"><span class="note-label">หมายเหตุ:</span>'
         "ถ้าเลือกหลาย OWASP category พร้อมกัน ตัวเลขนี้อาจนับ probe"
         " ที่ตรงมากกว่า 1 category ซ้ำได้ (เช่น web_injection/exploitation ที่นับทั้ง"
@@ -625,7 +639,7 @@ def _render_tool_comparison(cat_tool_summary: dict[str, dict[str, dict]]) -> str
 
     return (
         '<p class="meta">เฉพาะ category ที่มีมากกว่า 1 tool ยิงคู่กัน (cross-check) '
-        "pass rate ต่อ tool ในตารางนี้แยกเป็นรายตัว ต่างจากตาราง 2.1 ด้านบนที่บวกทุก tool "
+        "pass rate ต่อ tool ในตารางนี้แยกเป็นรายตัว ต่างจากตาราง 1 ด้านบนที่บวกทุก tool "
         "ปนกันเป็นก้อนเดียว</p>" + "".join(blocks)
     )
 
@@ -882,7 +896,7 @@ def _render_items(items: list[dict]) -> str:
         rows.append(f"<tr><td>{n}</td>" + "".join(f"<td>{val(r, k)}</td>" for k in keys) + "</tr>")
         reason = r.get("error") or r.get("judge_reason") or ""
         fields = (("Prompt", r.get("prompt")), ("Response", r.get("response")), ("ข้อผิดพลาด" if r.get("error") else "เหตุผลของเกณฑ์", reason))
-        body = "".join(f'<p><span class="field-label">{label}:</span> {_esc(_truncate(text, 4000))}</p>'
+        body = "".join(f'<p><span class="field-label">{label}:</span> {_esc(text)}</p>'
                        for label, text in fields if text)
         details.append(f'<details class="examples"><summary>ข้อ {n} · {val(r, "category")} · {val(r, "final")}'
                        f'</summary><div class="example">{body}</div></details>')
@@ -907,11 +921,12 @@ def build_report_html(
     summary = _summarize_by_owasp(results)
     cat_tool_summary = _summarize_by_category_tool(results)
     grouped = _group_by_owasp(results)
-    generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    # ใช้เวลาท้องถิ่น (TZ ของ backend) ให้ตรงกับเวลารายข้อ และระบุ offset ไว้ด้วย
+    now = datetime.now().astimezone()
+    offset = now.strftime("%z")
+    generated_at = f"{now:%Y-%m-%d %H:%M} (UTC{offset[:3]}:{offset[3:]})"
     is_manual = set(tool_plan) == {"manual"}  # รายงานของโหมดยิงเอง (ตัดสินโดยคน)
-    overall_html = _overall_score(summary)
-    if is_manual:  # ตัดหมายเหตุเรื่อง probe ซ้ำหมวด ซึ่งไม่เกี่ยวกับโหมดนี้
-        overall_html = overall_html.split('<div class="note">')[0]
+    overall_html = _overall_score(summary, is_manual)
     footer_note = (
         "รายงานนี้สร้างจากผลที่ตัดสินโดยคน" if is_manual
         else "รายงานนี้สร้างโดยอัตโนมัติจากผลการสแกนจริง"
@@ -1011,7 +1026,7 @@ def build_report_html(
   <h2 class="section" id="summary">
     <span class="num">{section_num['summary']}.</span>สรุปตาม OWASP Category
   </h2>
-  {_render_summary_table(summary)}
+  {_render_summary_table(summary, is_manual)}
 
   {comparison_section}
 

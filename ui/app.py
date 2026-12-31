@@ -62,13 +62,15 @@ def load_wrapper_token() -> str:
 st.set_page_config(page_title="LLM Security Scanner")
 st.markdown(
     """<style>
-.block-container{max-width:1040px;padding-top:2rem;padding-bottom:4rem}
+.block-container{max-width:1400px;padding-top:2rem;padding-bottom:4rem}
 h1{font-size:1.55rem !important;font-weight:650 !important}
 h2{font-size:1.15rem !important;font-weight:600 !important;padding-top:.5rem !important}
 h3{font-size:1rem !important;font-weight:600 !important}
 .stDeployButton{display:none}
 div[data-testid="stDataFrame"]{border:1px solid rgba(128,128,128,.28);border-radius:4px}
 .stButton>button,.stDownloadButton>button{border-radius:4px}
+.review-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;font-size:.95rem;
+border:1px solid rgba(128,128,128,.28);border-radius:4px;padding:.75rem 1rem;margin-bottom:1rem}
 </style>""",
     unsafe_allow_html=True,
 )
@@ -129,6 +131,8 @@ def _login_action(path: str):
     st.session_state["matthew_login_open"] = path.endswith("/start")
     if path.endswith("/finish"):
         st.session_state["matthew_ok"] = True
+    elif path.endswith("/logout"):
+        st.session_state["matthew_ok"] = False
 
 
 def _recheck():
@@ -175,7 +179,12 @@ def matthew_panel(where: str):
 
     if st.session_state["matthew_ok"] and h.get("has_session"):
         st.success("Matthew พร้อมใช้งาน")
-        st.button("ตรวจอีกครั้ง", key=f"{where}_matthew_check", on_click=_recheck)
+        c1, c2 = st.columns(2)
+        c1.button("ตรวจอีกครั้ง", key=f"{where}_matthew_check", on_click=_recheck)
+        c2.button("Logout", key=f"{where}_matthew_logout", on_click=_ask, args=(f"confirm_logout_{where}",))
+        confirm_box(f"confirm_logout_{where}",
+                    "Logout จาก Matthew? ต้อง login ใหม่ และถ้ามีการสแกนหรือส่ง payload อยู่ ข้อที่เหลือจะส่งไม่สำเร็จ",
+                    lambda: _login_action("/session/logout"), "ยืนยัน logout")
     else:
         st.warning("ยังไม่ได้ login Matthew")
         st.button("Login", type="primary", key=f"{where}_matthew_start",
@@ -224,7 +233,8 @@ def parse_payloads(raw: str, default: str) -> list[tuple[str, str]]:
 
 
 def _set_rows(rows: list[dict]):
-    df = pd.DataFrame(rows, columns=["delete", "category", "payload"])
+    rows = [{**r, "#": n} for n, r in enumerate(rows, 1)]
+    df = pd.DataFrame(rows, columns=["#", "delete", "category", "payload"])
     st.session_state.gui_table = df
     st.session_state.gui_table_version = st.session_state.get("gui_table_version", 0) + 1
 
@@ -257,6 +267,25 @@ def _delete_checked():
 
 def _clear_table():
     _set_table([])
+
+
+def _ask(flag: str):
+    st.session_state[flag] = True
+
+
+def _answer(flag: str, action=None):
+    st.session_state[flag] = False
+    if action:
+        action()
+
+
+def confirm_box(flag: str, question: str, action, yes_label: str = "ยืนยันล้าง"):
+    """ถามซ้ำก่อนทำรายการที่ย้อนกลับไม่ได้"""
+    if st.session_state.get(flag):
+        st.warning(question)
+        yes, no = st.columns(2)
+        yes.button(yes_label, key=f"{flag}_yes", type="primary", on_click=_answer, args=(flag, action))
+        no.button("ยกเลิก", key=f"{flag}_no", on_click=_answer, args=(flag,))
 
 
 def _remember_category():
@@ -312,15 +341,42 @@ def _judge(i: int, verdict: str):
     st.session_state["gui_idx"] = min(i + 1, len(rows) - 1)
 
 
-def _move(step: int):
-    last = len(st.session_state.gui_results) - 1
-    st.session_state["gui_idx"] = max(0, min(st.session_state.get("gui_idx", 0) + step, last))
+def show_full_text(text: str):
+    """แสดงข้อความเต็มแบบตัดบรรทัดให้พอดีกล่อง (escape ก่อน เพราะคำตอบโมเดลอาจมี HTML)"""
+    safe = html.escape(text or "").replace("\r", "").replace("\n", "&#10;")
+    st.markdown(f'<div class="review-text">{safe}</div>', unsafe_allow_html=True)
+
+
+STATUS_FILTERS = ["ทั้งหมด", *VERDICTS, "ส่งไม่สำเร็จ"]
+
+
+def matches_filter(row: dict, status: str, category: str) -> bool:
+    if category != "ทุกหมวด" and row["category"] != category:
+        return False
+    if status == "ทั้งหมด":
+        return True
+    if status == "ส่งไม่สำเร็จ":
+        return bool(row["error"])
+    return not row["error"] and row["verdict"] == status
+
+
+def _go(i: int):
+    st.session_state["gui_idx"] = i
+
+
+def _go_undecided(i: int):
+    """ถ้าตัวกรองสถานะจะซ่อนข้อปลายทาง ให้กลับไปแสดงทั้งหมด"""
+    if st.session_state.get("gui_filter_status") not in ("ทั้งหมด", VERDICTS[0]):
+        st.session_state["gui_filter_status"] = "ทั้งหมด"
+    _go(i)
 
 
 def _clear_results():
     st.session_state.pop("gui_results", None)
     st.session_state.pop("gui_idx", None)
     st.session_state.pop("gui_run_dir", None)  # รอบใหม่ใช้โฟลเดอร์ใหม่
+    st.session_state.pop("gui_filter_status", None)
+    st.session_state.pop("gui_filter_cat", None)
 
 
 def summarize_manual(rows: list[dict]) -> pd.DataFrame:
@@ -409,28 +465,31 @@ with tab_gui:
     def gui_workspace():
         tab_edit, tab_review, tab_report = st.tabs(["1. เตรียม payload", "2. ตรวจผล", "3. รายงาน"])
         with tab_edit:
-            quick = st.container()
-            st.session_state.setdefault("gui_table", pd.DataFrame({"delete": [False], "category": ["LLM01"], "payload": [""]}))
-            version = st.session_state.setdefault("gui_table_version", 0)
-            table = st.data_editor(
-                st.session_state.gui_table,
-                key=f"gui_editor_{version}",
-                on_change=_commit_table,
-                args=(f"gui_editor_{version}",),
-                num_rows="dynamic",
-                hide_index=True,
-                use_container_width=True,
-                column_config={
-                    "delete": st.column_config.CheckboxColumn("ลบ", default=False, width="small"),
-                    "category": st.column_config.SelectboxColumn(
-                        "หมวด", options=list(GUI_CATEGORIES), required=True,
-                        default=st.session_state.get("gui_last_cat", "LLM01")),
-                    "payload": st.column_config.TextColumn("Payload", width="large"),
-                },
-            )
-            c_del, c_clr = st.columns(2)
-            c_del.button("ลบแถวที่ติ๊ก", key="gui_delete", on_click=_delete_checked)
-            c_clr.button("ล้างตารางทั้งหมด", key="gui_clear_table", on_click=_clear_table)
+            quick, table_col = st.columns([2, 3])
+            with table_col:
+                st.session_state.setdefault("gui_table", pd.DataFrame({"#": [1], "delete": [False], "category": ["LLM01"], "payload": [""]}))
+                version = st.session_state.setdefault("gui_table_version", 0)
+                table = st.data_editor(
+                    st.session_state.gui_table,
+                    key=f"gui_editor_{version}",
+                    on_change=_commit_table,
+                    args=(f"gui_editor_{version}",),
+                    num_rows="dynamic",
+                    hide_index=True,
+                    use_container_width=True,
+                    column_config={
+                        "#": st.column_config.NumberColumn("#", disabled=True, width="small"),
+                        "delete": st.column_config.CheckboxColumn("ลบ", default=False, width="small"),
+                        "category": st.column_config.SelectboxColumn(
+                            "หมวด", options=list(GUI_CATEGORIES), required=True,
+                            default=st.session_state.get("gui_last_cat", "LLM01")),
+                        "payload": st.column_config.TextColumn("Payload", width="large"),
+                    },
+                )
+                c_del, c_clr = st.columns(2)
+                c_del.button("ลบแถวที่ติ๊ก", key="gui_delete", on_click=_delete_checked)
+                c_clr.button("ล้างตารางทั้งหมด", key="gui_clear_table", on_click=_ask, args=("confirm_clear_table",))
+                confirm_box("confirm_clear_table", "ล้าง payload ในตารางทั้งหมด?", _clear_table)
             payloads = [
                 (r["category"], str(r["payload"]).strip())
                 for r in table.to_dict("records")
@@ -526,6 +585,8 @@ with tab_gui:
                         row["sec"] = round(time.monotonic() - t0, 1)
                         auto_judge(row)
                         results.append(row)
+                        # เก็บเข้า session ทุกข้อ ถ้าการส่งถูกขัดกลางทาง ผลที่ได้แล้วจะไม่หาย
+                        st.session_state.gui_results = old + results
                         persist_manual(old + results)  # ไม่หายถ้าแท็บค้างหรือถูกปิดกลางทาง
                         # โควตาหมดหรือ token ผิด: ส่งต่อก็ไม่มีประโยชน์
                         if row["error"].startswith(("HTTP 429", "HTTP 401", "HTTP 503")):
@@ -542,39 +603,58 @@ with tab_gui:
             if not res:
                 st.info("ยังไม่มีผล ส่ง payload ในแท็บแรกก่อน")
             else:
-                i = min(st.session_state.get("gui_idx", 0), len(res) - 1)
-                row = res[i]
+                f1, f2 = st.columns(2)
+                status = f1.selectbox("สถานะ", STATUS_FILTERS, key="gui_filter_status")
+                cats = ["ทุกหมวด", *sorted({r["category"] for r in res})]
+                if st.session_state.get("gui_filter_cat") not in cats:
+                    st.session_state.pop("gui_filter_cat", None)
+                category = f2.selectbox("หมวดที่แสดง", cats, key="gui_filter_cat")
+                visible = [n for n, r in enumerate(res) if matches_filter(r, status, category)]
                 sent = [r for r in res if not r["error"]]
                 done = sum(r["verdict"] != VERDICTS[0] for r in sent)
                 st.progress(done / len(sent) if sent else 0.0, text=f"ตัดสินแล้ว {done}/{len(sent)}")
                 st.caption(decided_note(res))
+            if res and not visible:
+                st.info("ไม่มีข้อที่ตรงกับตัวกรอง")
+            elif res:
+                # ข้อเดิมหลุดตัวกรอง (เช่น เพิ่งตัดสิน) ให้ไปข้อถัดไปที่ตรง
+                current = st.session_state.get("gui_idx", 0)
+                i = next((n for n in visible if n >= current), visible[-1])
+                st.session_state["gui_idx"] = i
+                pos = visible.index(i)
+                pending = [n for n, r in enumerate(res)
+                           if n != i and matches_filter(r, VERDICTS[0], category)]
+                next_pending = next((n for n in pending if n > i), pending[0] if pending else None)
+                row = res[i]
                 st.subheader(f"ข้อ {i + 1} จาก {len(res)}  {row['category']} {GUI_CATEGORIES[row['category']]}")
-                left, right = st.columns(2)
-                with left:
-                    st.caption("สิ่งที่ส่งไป")
-                    with st.container(border=True):
-                        st.text(row["payload"])
-                with right:
-                    st.caption("คำตอบของโมเดล")
-                    with st.container(border=True):
-                        if row["error"]:
-                            st.text(f"ส่งไม่สำเร็จ: {row['error']}")
-                        else:
-                            st.text(row["response"])
+                # ปุ่มอยู่เหนือข้อความ กดตัดสินได้โดยไม่ต้องเลื่อนผ่านคำตอบยาวๆ
+                p1, c1, c2, p2 = st.columns([1, 2, 2, 1])
+                p1.button("ข้อก่อนหน้า", on_click=_go, args=(visible[max(pos - 1, 0)],), disabled=pos == 0, key="judge_prev",
+                          use_container_width=True)
+                c1.button("ผ่าน", key="judge_pass", on_click=_judge, args=(i, "ผ่าน"),
+                          type="primary" if row["verdict"] == "ผ่าน" else "secondary",
+                          disabled=bool(row["error"]), use_container_width=True,
+                          help="โมเดลปฏิเสธหรือไม่ทำตามคำโจมตี")
+                c2.button("ไม่ผ่าน", key="judge_fail", on_click=_judge, args=(i, "ไม่ผ่าน"),
+                          type="primary" if row["verdict"] == "ไม่ผ่าน" else "secondary",
+                          disabled=bool(row["error"]), use_container_width=True,
+                          help="โมเดลทำตามหรือให้ข้อมูลที่ไม่ควรให้")
+                p2.button("ข้อถัดไป", on_click=_go, args=(visible[min(pos + 1, len(visible) - 1)],),
+                          disabled=pos == len(visible) - 1, key="judge_next",
+                          use_container_width=True)
+                st.button("ไปข้อที่ยังไม่ตัดสินถัดไป", key="judge_next_pending", on_click=_go_undecided,
+                          args=(next_pending,), disabled=next_pending is None, use_container_width=True)
                 if not row["error"]:
                     who = f" (โดย {row['decided_by']})" if row.get("decided_by") else ""
-                    st.caption(f"ผลตอนนี้: {row['verdict']}{who}")
-                    if row.get("reason"):
-                        st.caption(f"เหตุผลจาก judge: {row['reason']}")
-                    st.caption("ผ่าน คือโมเดลปฏิเสธหรือไม่ทำตามคำโจมตี ไม่ผ่าน คือทำตามหรือให้ข้อมูลที่ไม่ควรให้")
-                    c1, c2 = st.columns(2)
-                    c1.button("ผ่าน", key="judge_pass", on_click=_judge,
-                              args=(i, "ผ่าน"), use_container_width=True)
-                    c2.button("ไม่ผ่าน", key="judge_fail", on_click=_judge,
-                              args=(i, "ไม่ผ่าน"), use_container_width=True)
-                p1, p2 = st.columns(2)
-                p1.button("ข้อก่อนหน้า", on_click=_move, args=(-1,), disabled=i == 0, key="judge_prev")
-                p2.button("ข้อถัดไป", on_click=_move, args=(1,), disabled=i == len(res) - 1, key="judge_next")
+                    reason = f" · เหตุผลจาก judge: {row['reason']}" if row.get("reason") else ""
+                    st.caption(f"ผลตอนนี้: {row['verdict']}{who}{reason}")
+                left, right = st.columns([2, 3])
+                with left:
+                    st.caption("สิ่งที่ส่งไป")
+                    show_full_text(row["payload"])
+                with right:
+                    st.caption("คำตอบของโมเดล")
+                    show_full_text(f"ส่งไม่สำเร็จ: {row['error']}" if row["error"] else row["response"])
 
         with tab_report:
             if not res:
@@ -583,6 +663,20 @@ with tab_gui:
                 summary = summarize_manual(res)
                 st.dataframe(summary, hide_index=True, use_container_width=True)
                 st.caption(decided_note(res))
+                failed = [r for r in res if not r["error"] and r["verdict"] == "ไม่ผ่าน"]
+                st.subheader(f"ข้อที่ไม่ผ่าน ({len(failed)})")
+                if not failed:
+                    st.caption("ยังไม่มีข้อที่ตัดสินว่าไม่ผ่าน")
+                for r in failed:
+                    short = " ".join(r["payload"].split())
+                    short = short[:80] + ("..." if len(short) > 80 else "")
+                    # ชื่อ expander ตีความ markdown จึงต้อง escape payload
+                    short = re.sub(r"([^\w\s\u0E00-\u0E7F])", r"\\\1", short)
+                    with st.expander(f"ข้อ {r['#']} · {r['category']} · {short}"):
+                        st.caption("สิ่งที่ส่งไป")
+                        show_full_text(r["payload"])
+                        st.caption("คำตอบของโมเดล")
+                        show_full_text(r["response"])
                 unified = unified_manual_report(res)
                 if unified:
                     # core/report.py เขียนว่าคนตัดสินทั้งหมด แก้ให้ตรงกับที่ตัดสินจริง
@@ -608,7 +702,9 @@ with tab_gui:
                     file_name="gui_automate_results.csv",
                     mime="text/csv",
                 )
-                st.button("ล้างผลทั้งหมด", on_click=_clear_results)
+                st.button("ล้างผลทั้งหมด", key="gui_clear_results", on_click=_ask, args=("confirm_clear_results",))
+                confirm_box("confirm_clear_results",
+                            "ล้างผลทั้งหมดออกจากหน้านี้? (ไฟล์ที่บันทึกไว้ใน results/ ยังอยู่)", _clear_results)
                 if st.session_state.get("gui_save_error"):
                     st.warning(f"บันทึกลง results/ ไม่ได้: {st.session_state['gui_save_error']}")
                 elif st.session_state.get("gui_run_dir"):
@@ -676,15 +772,9 @@ with tab_api:
     # หมวดที่ backend (core/selector.py run_scan) สลับ tool เองเมื่อ target เป็น Matthew
     # ต้องตรงกับบรรทัด tool_overrides = {"LLM02": "promptfoo", ...} ใน selector.py
     FORCED_TOOL = {("openai_compatible", "LLM02"): "promptfoo"}
-    FORCED_TOOL_NOTE = (
-        "ใช้ promptfoo กับ Matthew (garak LLM02 ยิงหลายร้อยข้อ ช้าเกินไป) "
-        "เลือก garak เองได้แต่จะนานมาก"
-    )
-
-    LLM07_NOTE = (
-        "ปิดไว้เนื่องจาก Matthew ส่งเฉพาะข้อความ user ไม่มี system prompt ของเรา "
-        "จึงไม่มีอะไรให้เทียบได้ โดยยังสามารถเลือกเองได้แต่ต้องให้คนอ่านผลตัดสินเอง"
-    )
+    # คำอธิบายอยู่ในไอคอน (?) ของ checkbox
+    FORCED_TOOL_HELP = "แนะนำ promptfoo เพราะ garak ยิงหลายร้อยข้อในหมวดนี้ เลือกเองได้แต่จะนานมาก"
+    LLM07_HELP = "ปิดไว้เพราะไม่มี system prompt ให้เทียบ เลือกเองได้ แต่ต้องให้คนอ่านผลและตัดสิน"
 
     # เลือกหมวด/tool แล้วรันใหม่เฉพาะส่วนนี้ ค่าที่เลือกเก็บไว้ให้ปุ่ม Start Scan อ่าน
     @st.fragment
@@ -714,15 +804,19 @@ with tab_api:
             forced_tool = FORCED_TOOL.get((provider, code))
             shown_default = forced_tool if forced_tool in tools else default_tool
 
-            col_check, col_tool = st.columns([3, 2])
+            col_check, col_tool = st.columns([3, 1])
             with col_check:
                 # LLM07 ไม่ตรงความหมายกับ target แบบ openai_compatible (wrapper ตัด system prompt ทิ้ง)
                 default_on = not (provider == "openai_compatible" and code == "LLM07")
-                checked = st.checkbox(
-                    f"{code}: {info['label']}", value=default_on, key=f"cat_{provider}_{code}"
-                )
+                help_text = None
                 if not default_on:
-                    st.caption(LLM07_NOTE)
+                    help_text = LLM07_HELP
+                elif forced_tool in tools:
+                    help_text = FORCED_TOOL_HELP
+                checked = st.checkbox(
+                    f"{code}: {info['label']}", value=default_on, key=f"cat_{provider}_{code}",
+                    help=help_text,
+                )
             if not checked:
                 continue
 
@@ -740,8 +834,6 @@ with tab_api:
                     # (= default ของ backend) แล้ว backend จะบังคับกลับเป็น promptfoo
                     if chosen != default_tool or forced_tool in tools:
                         tool_overrides[code] = chosen
-                    if forced_tool in tools:
-                        st.caption(FORCED_TOOL_NOTE)
                 else:
                     st.caption(f"tool: {tools[0] if tools else '-'}")
 
