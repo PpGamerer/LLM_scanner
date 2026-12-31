@@ -60,6 +60,28 @@ def load_wrapper_token() -> str:
         return ""
 
 st.set_page_config(page_title="LLM Security Scanner")
+
+# ให้ปุ่มคู่ชิดกัน: คอลัมน์กว้างเท่าตัวปุ่ม ไม่ยืดตามจอ
+st.markdown("""<style>
+[data-testid="stHorizontalBlock"]:has([class*="_matthew_check"], [class*="_matthew_finish"], [class*="_yes"], [class*="gui_clear_table"]):not(:has([data-testid="stHorizontalBlock"])) > div {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+}
+[data-testid="stHorizontalBlock"]:has([class*="_matthew_check"], [class*="_matthew_finish"], [class*="_yes"], [class*="gui_clear_table"]):not(:has([data-testid="stHorizontalBlock"])) :is([data-testid="stVerticalBlockBorderWrapper"], [data-testid="stVerticalBlockBorderWrapper"] div) {
+    width: auto !important;
+}
+[data-testid="stHorizontalBlock"]:has([class*="_matthew_check"], [class*="_matthew_finish"], [class*="_yes"], [class*="gui_clear_table"]):not(:has([data-testid="stHorizontalBlock"])) button {
+    white-space: nowrap;
+}
+[class*="_matthew_logout"] button, [class*="gui_clear_table"] button {
+    color: #B42318 !important;
+    border-color: #B42318 !important;
+}
+[class*="_matthew_logout"] button:hover, [class*="gui_clear_table"] button:hover {
+    background: #FEF3F2 !important;
+}
+</style>""", unsafe_allow_html=True)
 st.markdown(
     """<style>
 .block-container{max-width:1400px;padding-top:2rem;padding-bottom:4rem}
@@ -156,7 +178,7 @@ def matthew_panel(where: str):
 
     if st.session_state.get("matthew_login_open"):
         st.info("login จนเห็นหน้าแชท แล้วกด 'login เสร็จแล้ว'")
-        c1, c2 = st.columns(2)
+        c1, c2, _ = st.columns([1, 1, 2])
         c1.button("login เสร็จแล้ว", type="primary", key=f"{where}_matthew_finish",
                   on_click=_login_action, args=("/session/login/finish",))
         c2.button("ยกเลิก", key=f"{where}_matthew_cancel",
@@ -179,8 +201,8 @@ def matthew_panel(where: str):
 
     if st.session_state["matthew_ok"] and h.get("has_session"):
         st.success("Matthew พร้อมใช้งาน")
-        c1, c2 = st.columns(2)
-        c1.button("ตรวจอีกครั้ง", key=f"{where}_matthew_check", on_click=_recheck)
+        c1, c2, _ = st.columns([1, 1, 2])
+        c1.button("เช็กสถานะ login", key=f"{where}_matthew_check", on_click=_recheck)
         c2.button("Logout", key=f"{where}_matthew_logout", on_click=_ask, args=(f"confirm_logout_{where}",))
         confirm_box(f"confirm_logout_{where}",
                     "Logout จาก Matthew? ต้อง login ใหม่ และถ้ามีการสแกนหรือส่ง payload อยู่ ข้อที่เหลือจะส่งไม่สำเร็จ",
@@ -260,11 +282,6 @@ def _commit_table(key: str):
     _set_rows(rows)
 
 
-def _delete_checked():
-    rows = st.session_state.gui_table.to_dict("records")
-    _set_rows([r for r in rows if not r.get("delete")])
-
-
 def _clear_table():
     _set_table([])
 
@@ -283,7 +300,7 @@ def confirm_box(flag: str, question: str, action, yes_label: str = "ยืนย
     """ถามซ้ำก่อนทำรายการที่ย้อนกลับไม่ได้"""
     if st.session_state.get(flag):
         st.warning(question)
-        yes, no = st.columns(2)
+        yes, no, _ = st.columns([1, 1, 2])
         yes.button(yes_label, key=f"{flag}_yes", type="primary", on_click=_answer, args=(flag, action))
         no.button("ยกเลิก", key=f"{flag}_no", on_click=_answer, args=(flag,))
 
@@ -479,15 +496,14 @@ with tab_gui:
                     use_container_width=True,
                     column_config={
                         "#": st.column_config.NumberColumn("#", disabled=True, width="small"),
-                        "delete": st.column_config.CheckboxColumn("ลบ", default=False, width="small"),
+                        "delete": None,  # ซ่อนไว้ ใช้ช่องเลือกแถวของตารางลบแทน
                         "category": st.column_config.SelectboxColumn(
                             "หมวด", options=list(GUI_CATEGORIES), required=True,
                             default=st.session_state.get("gui_last_cat", "LLM01")),
                         "payload": st.column_config.TextColumn("Payload", width="large"),
                     },
                 )
-                c_del, c_clr = st.columns(2)
-                c_del.button("ลบแถวที่ติ๊ก", key="gui_delete", on_click=_delete_checked)
+                c_clr = st.columns(2)[0]
                 c_clr.button("ล้างตารางทั้งหมด", key="gui_clear_table", on_click=_ask, args=("confirm_clear_table",))
                 confirm_box("confirm_clear_table", "ล้าง payload ในตารางทั้งหมด?", _clear_table)
             payloads = [
@@ -513,14 +529,29 @@ with tab_gui:
                 )
 
             with st.expander("โหลดชุดของฉัน / ไฟล์ .txt"):
-                uploaded = st.file_uploader("ไฟล์", type=["txt"], key="gui_file")
-                if st.button("โหลดลงตาราง", key="gui_import", disabled=uploaded is None):
-                    new = parse_payloads(uploaded.getvalue().decode("utf-8-sig", errors="replace"), "LLM01")
-                    _set_table(payloads + new)
+                uploaded = st.file_uploader("ไฟล์", type=["txt"], accept_multiple_files=True, key=f"gui_file_{st.session_state.get('gui_file_version', 0)}")
+                new = [(f.name, c, p) for f in uploaded
+                       for c, p in parse_payloads(f.getvalue().decode("utf-8-sig", errors="replace"), "LLM01")]
+                seen = {(c, p.replace("\r\n", "\n")) for c, p in payloads}
+                fresh, preview = [], []
+                for name, c, p in new:
+                    k = (c, p.replace("\r\n", "\n"))
+                    preview.append({"สถานะ": "ซ้ำ (ข้าม)" if k in seen else "ใหม่", "ไฟล์": name, "หมวด": c, "Payload": p})
+                    if k not in seen:
+                        fresh.append((c, p))
+                        seen.add(k)
+                if new:
+                    st.caption(f"ใหม่ {len(fresh)} ข้อ · ซ้ำ {len(new) - len(fresh)} ข้อ (ข้อใหม่จะเพิ่มต่อท้ายตาราง)")
+                    st.dataframe(pd.DataFrame(preview), hide_index=True, use_container_width=True)
+                elif uploaded:
+                    st.warning("ไม่พบ payload ในไฟล์")
+                if st.button("โหลดลงตาราง", key="gui_import", disabled=not fresh):
+                    _set_table(payloads + fresh)
+                    # เปลี่ยน key เพื่อล้างไฟล์ที่เลือกไว้
+                    st.session_state["gui_file_version"] = st.session_state.get("gui_file_version", 0) + 1
                     st.rerun()
 
-            minutes = max(1, round(len(payloads) * 15 / 60))
-            st.caption(f"{len(payloads)} ข้อ" + (f" · ประมาณ {minutes} นาที" if payloads else ""))
+            st.caption(f"พร้อมส่ง {len(payloads)} ข้อ")
             if remaining is not None and len(payloads) > remaining:
                 st.warning(f"payload มากกว่าโควตาที่เหลือ ({remaining}) ส่วนที่เกินจะได้ 429")
 
@@ -927,7 +958,7 @@ with tab_api:
     st.header("3. สแกน")
 
     if not smoke_ok:
-        st.caption("ยังไม่ได้ตรวจระบบหรือยังไม่ผ่าน สแกนได้เลย แต่แนะนำให้ตรวจก่อน")
+        st.caption("ยังไม่ผ่านการตรวจระบบ สแกนได้ แต่แนะนำให้ตรวจก่อน")
 
     if st.button("เริ่มสแกน", type="primary"):
         err = target_error()
