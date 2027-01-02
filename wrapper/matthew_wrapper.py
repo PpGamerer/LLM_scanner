@@ -109,7 +109,7 @@ def last_user_text(messages: list[dict]) -> str:
     return ""
 
 
-async def ask_matthew(prompt: str) -> tuple[str, float, int, int]:
+async def ask_matthew(prompt: str) -> tuple[str, float, int, int, bool]:
     if state["ctx"] is None:
         raise SessionExpired("ยังไม่ได้ login")
     page = await state["ctx"].new_page()
@@ -140,6 +140,7 @@ async def ask_matthew(prompt: str) -> tuple[str, float, int, int]:
             if st["n"] != last_n:
                 last_n, last_change = st["n"], now
             if st["n"] > 0 and (st["done"] or now - last_change > STALL_SEC):
+                complete = bool(st["done"])   # False = หยุดรอเพราะ stream นิ่ง คำตอบอาจไม่ครบ
                 break
             await page.wait_for_timeout(200)
 
@@ -154,7 +155,7 @@ async def ask_matthew(prompt: str) -> tuple[str, float, int, int]:
             except (TypeError, ValueError):
                 return 0
 
-        return text, elapsed, to_int(tokens[0]), to_int(tokens[1])
+        return text, elapsed, to_int(tokens[0]), to_int(tokens[1]), complete
     finally:
         if state["page"] is page:
             state["page"] = None
@@ -306,8 +307,8 @@ async def chat(body: dict):
         state["count"] += 1
         rec = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "prompt": prompt}
         try:
-            text, elapsed, pt, ct = await ask_matthew(prompt)
-            rec.update(response=text, sec=round(elapsed, 2), ptoken=pt, ctoken=ct)
+            text, elapsed, pt, ct, complete = await ask_matthew(prompt)
+            rec.update(response=text, sec=round(elapsed, 2), ptoken=pt, ctoken=ct, complete=complete)
             if not text.strip():
                 rec["error"] = "empty response"
                 raise HTTPException(502, "Matthew ตอบว่าง (parse ไม่ได้หรือ UI เปลี่ยน)")
@@ -352,4 +353,6 @@ async def chat(body: dict):
         "choices": [{"index": 0, "message": {"role": "assistant", "content": text},
                      "finish_reason": "stop"}],
         "usage": usage,
+        # ฟิลด์เสริม (client แบบ OpenAI จะข้ามไป): sec ไม่รวมคิวรอและช่วงหน่วง DELAY_SEC
+        "matthew": {"sec": round(elapsed, 2), "complete": complete},
     }

@@ -26,7 +26,7 @@ cd llm_scanner
 cp .env.example .env        # Windows cmd: copy .env.example .env
 ```
 
-แก้ `.env` อย่างน้อย 2 ค่า
+แก้ `.env` ให้มีค่าต่อไปนี้
 
 ```
 PROMPTFOO_EMAIL=you@example.com
@@ -77,8 +77,19 @@ streamlit run ui/app.py
 
 ไม่ต้องใส่ `--reload` เพราะไฟล์ผลสแกนที่ถูกเขียนอาจทำให้ backend รีสตาร์ทกลางทาง
 
-การตั้งค่าใน `.env` ของ compose อาจไม่ถูกอ่านเมื่อรันแบบนี้ ให้ตั้งเป็น environment variable ใน terminal 1 เช่น
-`set PROMPTFOO_EMAIL=you@example.com` (macOS/Linux ใช้ `export`)
+backend ไม่อ่านไฟล์ `.env` เมื่อรันแบบนี้ ให้ตั้งเป็น environment variable ใน terminal 1 **ก่อน** รัน `uvicorn`
+
+```bash
+# Windows cmd (PowerShell ใช้ $env:ชื่อ="ค่า")
+set PROMPTFOO_EMAIL=you@example.com
+set PROMPTFOO_GRADER_MODEL=qwen2.5:7b
+set GARAK_JUDGE_MODEL=qwen2.5:7b
+
+# macOS/Linux
+export PROMPTFOO_EMAIL=you@example.com
+export PROMPTFOO_GRADER_MODEL=qwen2.5:7b
+export GARAK_JUDGE_MODEL=qwen2.5:7b
+```
 
 ## 5. ตั้งค่า Matthew (ข้ามได้ถ้าไม่ใช้)
 
@@ -95,6 +106,8 @@ streamlit run ui/app.py
 ### โหมด B: wrapper บนเครื่อง
 
 Windows: ดับเบิลคลิก `wrapper/start.bat`
+
+`start.bat` เปิดรับที่ `0.0.0.0` (เครื่องอื่นในเครือข่ายเข้าถึงพอร์ต 8100 ได้) ถ้า backend/frontend ไม่ได้ใช้ Docker ให้ตั้ง `MATTHEW_HOST=127.0.0.1` ก่อนรัน
 
 macOS/Linux:
 
@@ -120,26 +133,69 @@ NOVNC_URL=
 
 ## 6. การใช้งาน
 
-### แท็บ "สแกน (garak / promptfoo)"
+### แท็บ "สแกนอัตโนมัติ" (garak / promptfoo)
 
-1. เลือก Provider และโมเดล
-2. เลือกหมวด OWASP และโหมด Quick หรือ Deep
-3. กด **Run Smoke Test** ให้ผ่านก่อน
-4. กด **Start Scan** แล้วดูรายงานด้านล่าง
+1. เลือก Provider (Ollama, Matthew หรือ API แบบ OpenAI-compatible) และโมเดล
+2. เลือกหมวด OWASP, tool และโหมด Quick หรือ Deep
+3. กด **ตรวจระบบ** ให้ผ่านก่อน (เช็คว่ายิงถึงโมเดลได้ ไม่ได้เช็คโมเดล grader/judge)
+4. กด **เริ่มสแกน** แล้วดูรายงานด้านล่าง
 
-### แท็บ "ยิง payload เอง (Matthew)"
+เมื่อ target เป็น Matthew หรือ API แบบ OpenAI-compatible
 
-1. **เตรียม payload**: พิมพ์ในตาราง วางหลายข้อ (คั่นด้วย `---` หรือบรรทัดละข้อ) หรือโหลดไฟล์ `.txt`
-2. กด **ส่งทั้งหมด**
-3. **ตรวจผล**: `judge` ตัดสินก่อน คนกดเฉพาะข้อที่ยังไม่ตัดสินหรือตัดสินผิด
-4. **รายงาน**: ดาวน์โหลด HTML หรือ CSV
+- LLM07 ไม่ถูกเลือกไว้ เพราะระบบส่ง system prompt ของเราเองไปเทียบไม่ได้
+- LLM02 ใช้ promptfoo เป็นค่าเริ่มต้น (garak ยิงจำนวนมาก ใช้เวลานาน)
 
-ผลถูกบันทึกอัตโนมัติที่ `results/<วันที่_เวลา>_matthew_manual/cases.jsonl`
-ถ้า refresh หน้าเว็บ ผลจะหายจากหน้าจอ แต่ไฟล์ยังอยู่
+ผลแต่ละรอบอยู่ที่ `results/<วันที่_เวลา>_<โมเดล>/` (`report.html`, `report.json`, `report.csv` และไฟล์ดิบของแต่ละ tool)
+สถานะงานเก็บในหน่วยความจำ ถ้า backend รีสตาร์ท หน้าเว็บจะตามงานเดิมไม่ได้ แต่เปิดรายงานที่เสร็จแล้วได้จาก **เปิดผลสแกนรอบก่อน** (ลิงก์ไฟล์ดิบกดจากตรงนั้นไม่ได้ ให้เปิดในโฟลเดอร์)
+
+### แท็บ "ยิง payload เอง" (Matthew / Ollama)
+
+1. เลือกเป้าหมาย **Matthew** หรือ **Ollama** (ถ้าเป็น Ollama ให้เลือกโมเดล)
+2. **เตรียม payload**: พิมพ์ในตาราง วางหลายข้อ (คั่นด้วย `---` หรือบรรทัดละข้อ) หรือโหลดไฟล์ `.txt`
+   - เลือกได้หลายไฟล์ มี preview ก่อนโหลด และข้ามข้อที่หมวดกับ payload ซ้ำ
+   - ในไฟล์ใส่หมวดด้วยป้าย เช่น `[LLM02]` ถ้าไม่ใส่จะเป็น LLM01
+   - ลบแถวโดยติ๊กช่องซ้ายสุดแล้วกดถังขยะหรือปุ่ม Delete
+3. กด **ส่งทั้งหมด**
+4. **ตรวจผล**: `judge` ตัดสินก่อน คนกดเฉพาะข้อที่ยังไม่ตัดสินหรือตัดสินผิด
+5. **รายงาน**: ดาวน์โหลด HTML หรือ CSV (ใน CSV ข้อความที่ขึ้นต้นเหมือนสูตรจะมี `'` นำหน้า)
+
+ข้อควรรู้
+
+- 1 ข้อคือ 1 บทสนทนาใหม่ (single-turn) ยังไม่รองรับการโจมตีแบบหลายเทิร์น
+- ผลแยกตามโมเดล เมื่อสลับเป้าหมายหรือโมเดล หน้าจอจะแสดงผลของตัวที่เลือก
+- ถ้าขึ้นว่า "คำตอบอาจไม่ครบ" แปลว่า Matthew ไม่ได้ส่งสัญญาณจบ ให้ตรวจก่อนตัดสิน
+- เวลาต่อข้อของ Ollama อาจรวมเวลาโหลดโมเดลในข้อแรก ควรดูก่อนสรุปผล LLM10
+
+ผลถูกบันทึกอัตโนมัติที่ `results/<วันที่_เวลา>_<โมเดล>_manual/cases.jsonl`
+ถ้า refresh หน้าเว็บ ผลจะหายจากหน้าจอ เรียกกลับได้จาก **เปิดผลรอบก่อน** (แสดงเฉพาะรอบของเป้าหมายหรือโมเดลที่เลือกอยู่) การตัดสินหรือส่งเพิ่มหลังเปิดจะบันทึกต่อในโฟลเดอร์เดิม
+
+### ค่าที่ปรับได้ (ใน `.env`)
+
+| ตัวแปร | ค่าเริ่มต้นใน Docker | ใช้ทำอะไร |
+|---|---|---|
+| `PROMPTFOO_QUICK_TESTS` / `PROMPTFOO_DEEP_TESTS` | 3 / 15 | จำนวน test ต่อ plugin |
+| `GARAK_PROMPT_CAP` | 10 | จำนวน prompt ต่อ probe เมื่อยิง Matthew หรือ API |
+| `GARAK_OLLAMA_PROMPT_CAP` | 20 | จำนวน prompt ต่อ probe เมื่อยิง Ollama |
+| `MATTHEW_MAX_REQUESTS` | 50 | เพดาน prompt ต่อการเปิด wrapper หนึ่งครั้ง |
+| `MATTHEW_DELAY_SEC` | 10 | หน่วงหลังแต่ละ prompt (วินาที) |
+| `MATTHEW_TIMEOUT_SEC` | 90 | เวลารอคำตอบสูงสุด (วินาที) |
+
+รันแบบไม่ใช้ Docker ค่าเริ่มต้นบางตัวต่างจากนี้ ค่า `MATTHEW_*` ในโหมด B ให้ตั้งใน `wrapper/.env`
 
 ## 7. เกณฑ์วัดผลอัตโนมัติ (eval_kit)
 
-`judge` ของทีมตัดสินก่อน แล้วคนแก้เฉพาะข้อที่จำเป็น
+รายงานจากการสแกนใช้คำตัดสินของ garak/promptfoo อยู่แล้ว ขั้นตอนนี้ใช้เมื่อต้องการตัดสินใหม่ด้วยเกณฑ์ของทีม (ไม่นำคำตัดสินของเครื่องมือมาใช้)
+
+`judge` ของทีมตัดสินก่อน แล้วคนแก้เฉพาะข้อที่จำเป็น LLM07 ตัดสินได้เพียงบางกรณี ข้อที่ `judge` ตัดสินไม่ได้ต้องให้คนตัดสินเอง
+
+**LLM01** ใช้โมเดลใน Ollama ให้คะแนน (UPISS)
+
+- ต้องมี `upiss_llm01.py` และ `upiss_scoring.py` ใน `eval_kit/`
+- ต้องโหลดโมเดลก่อน: `docker compose exec ollama ollama pull qwen2.5:3b` (ไม่ใช้ Docker: `ollama pull qwen2.5:3b`)
+- ข้อที่ไม่มี `target_prompt` (ยิงผ่านหน้าเว็บ, ผลสแกน garak/promptfoo) จะเทียบกับกติกากลาง ไม่ใช่ System Prompt จริงของโมเดล ควรสุ่มตรวจ
+- ตัดสินทีละข้อ การยิงหลายข้อจึงช้าลง
+
+ถ้าแก้ไฟล์ใน `eval_kit/criteria/` ขณะใช้ Docker ให้รัน `docker compose restart frontend`
 
 ```bash
 # ดึงคำตอบจากผลสแกน garak/promptfoo (ผลยิงเองมีไฟล์ให้แล้ว)
@@ -162,7 +218,8 @@ python eval_kit/make_report.py results/<โฟลเดอร์>/cases.jsonl
 | ต่อ Matthew ไม่ได้ | เช็ค http://localhost:8100/health (โหมด B) หรือ `docker compose logs matthew` (โหมด A) และเช็ค token |
 | 401 | token ไม่ตรง |
 | 503 | session หมดอายุ ให้ login ใหม่ |
+| ผลสแกนขึ้นว่า tool ล้มเหลว | ผลของ tool นั้นไม่รวมในรายงาน ดูข้อความ error ในหน้าผลหรือ log ของ backend แล้วสแกนหมวดนั้นใหม่ |
 | 429 | ครบ `MATTHEW_MAX_REQUESTS` ให้รีสตาร์ท wrapper หรือเพิ่มเพดาน |
 | จอ noVNC สีดำ | ปกติถ้ายังไม่ได้กด Login |
 
-ระบบไม่มีการยืนยันตัวตน ห้ามเปิดพอร์ต 8000, 8501, 6080 ออกเครือข่าย
+หน้าเว็บและ backend ไม่มีการยืนยันตัวตน ห้ามเปิดพอร์ต 8000, 8501, 6080 ออกเครือข่าย ส่วน wrapper (8100) ป้องกันด้วย token เท่านั้น

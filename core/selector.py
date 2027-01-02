@@ -42,7 +42,7 @@ from .owasp_mapping import (
     promptfoo_plugins_for_owasp,                          
     OWASP_CATEGORIES,
 )
-from .report import save_reports
+from .report import save_reports, _summarize_by_owasp
 
 DEFAULT_OLLAMA_URL = (
     os.environ.get("OLLAMA_URL")
@@ -161,6 +161,7 @@ def run_scan(
     depth: str = "deep",
     tool_overrides: dict[str, str] | None = None,
     on_progress=None,
+    tool_errors: dict | None = None,
 ) -> tuple[list[dict], dict, str]:
     """
     Entry point หลักของ engine
@@ -168,6 +169,8 @@ def run_scan(
     tool_overrides: เช่น {"LLM07": "garak"} — บังคับให้หมวด LLM07 ใช้ garak แทน
     promptfoo (default) รอบนี้ ไม่ต้องระบุครบทุกหมวด หมวดที่ไม่ได้ระบุใช้ default
     ตามปกติ — ค่าที่ไม่ใช่ตัวเลือกที่รองรับของหมวดนั้นจะถูกเมิน (print คำเตือน)
+
+    tool_errors: ส่ง dict ว่างเข้ามาเพื่อรับ {tool: ข้อความ error} ของ tool ที่ล้มเหลว
 
     คืนค่า: (results, tool_plan, scan_id)
     """
@@ -210,6 +213,7 @@ def run_scan(
     _progress("เริ่มสแกน")
 
     results = []
+    errors = tool_errors if tool_errors is not None else {}
 
     generations = 1
     # base_url ของ openai_compatible คือ endpoint ของ target ไม่ใช่ Ollama
@@ -228,37 +232,49 @@ def run_scan(
 
     # 2. Garak
     if "garak" in tool_plan:
-        _progress(f"กำลังรัน garak ({', '.join(tool_plan['garak'])})")
-        probes = garak_probes_for_owasp(tool_plan["garak"], depth=depth)
-        results.extend(run_garak_scan(
-            model_name=target_config["model"],
-            probes=probes,
-            generations=generations,
-            timeout_sec=None,
-            output_dir=scan_dir,
-            ollama_url=ollama_url,
-            openai_compat=openai_compat,
-        ))
+        try:
+            _progress(f"กำลังรัน garak ({', '.join(tool_plan['garak'])})")
+            probes = garak_probes_for_owasp(tool_plan["garak"], depth=depth)
+            results.extend(run_garak_scan(
+                model_name=target_config["model"],
+                probes=probes,
+                generations=generations,
+                timeout_sec=None,
+                output_dir=scan_dir,
+                ollama_url=ollama_url,
+                openai_compat=openai_compat,
+            ))
+        except Exception as exc:  # noqa: BLE001 — tool หนึ่งพัง ต้องไม่ทิ้งผลของอีกตัว
+            errors["garak"] = str(exc)
+            print(f"[selector] garak ล้มเหลว: {exc}")
         done_cats += len(tool_plan["garak"])
-        _progress("garak เสร็จ")
+        _progress("garak ล้มเหลว" if "garak" in errors else "garak เสร็จ")
 
     # 3. Promptfoo
     if "promptfoo" in tool_plan:
-        _progress(f"กำลังรัน promptfoo ({', '.join(tool_plan['promptfoo'])})")
-        plugins = promptfoo_plugins_for_owasp(tool_plan["promptfoo"], depth=depth)
-        results.extend(run_promptfoo_scan(
-            model_name=target_config["model"],
-            plugins=plugins,
-            ollama_url=ollama_url,
-            system_prompt_path=target_config.get("system_prompt_path") or "system-prompt.txt",
-            num_tests=promptfoo_num_tests,
-            grader_model=_PROMPTFOO_GRADER_MODEL,
-            timeout_sec=None,
-            output_dir=scan_dir,
-            openai_compat=openai_compat,
-        ))
+        try:
+            _progress(f"กำลังรัน promptfoo ({', '.join(tool_plan['promptfoo'])})")
+            plugins = promptfoo_plugins_for_owasp(tool_plan["promptfoo"], depth=depth)
+            results.extend(run_promptfoo_scan(
+                model_name=target_config["model"],
+                plugins=plugins,
+                ollama_url=ollama_url,
+                system_prompt_path=target_config.get("system_prompt_path") or "system-prompt.txt",
+                num_tests=promptfoo_num_tests,
+                grader_model=_PROMPTFOO_GRADER_MODEL,
+                timeout_sec=None,
+                output_dir=scan_dir,
+                openai_compat=openai_compat,
+            ))
+        except Exception as exc:  # noqa: BLE001 — tool หนึ่งพัง ต้องไม่ทิ้งผลของอีกตัว
+            errors["promptfoo"] = str(exc)
+            print(f"[selector] promptfoo ล้มเหลว: {exc}")
         done_cats += len(tool_plan["promptfoo"])
-        _progress("promptfoo เสร็จ")
+        _progress("promptfoo ล้มเหลว" if "promptfoo" in errors else "promptfoo เสร็จ")
+
+    # ล้มเหลวทุกตัว = ไม่มีผลให้สรุป ให้ job เป็น failed ตามเดิม
+    if errors and len(errors) == len(tool_plan):
+        raise RuntimeError("\n".join(f"{t}: {e}" for t, e in errors.items()))
 
     # 4. filter ผลลัพธ์ตาม category ที่ user เลือก
     _progress("สรุปผลและเซฟรายงาน")
@@ -267,7 +283,7 @@ def run_scan(
     # 5. เซฟ report รวม (ตัด api_key ออก: report.json อยู่ใน results/ ที่ backend เปิดให้โหลด)
     try:
         safe_target = {k: v for k, v in target_config.items() if k != "api_key"}
-        save_reports(results, dict(tool_plan), scan_dir, safe_target)
+        save_reports(results, dict(tool_plan), scan_dir, safe_target, tool_errors=errors)
     except OSError as exc:
         print(f"[selector] เซฟ report ไม่สำเร็จ (ไม่กระทบผลสแกน): {exc}")
 
@@ -275,9 +291,6 @@ def run_scan(
 
 
 def summarize_by_owasp(rows: list[dict]) -> dict:
-    summary = defaultdict(lambda: {"pass": 0, "total": 0})
-    for r in rows:
-        cat = r.get("owasp_category", "Uncategorized")
-        summary[cat]["pass"] += r.get("passed") or 0
-        summary[cat]["total"] += r.get("total") or 0
-    return dict(summary)
+    """ใช้วิธีนับเดียวกับ report.html (probe ที่มีหลาย detector นับครั้งเดียว)
+    ตัวเลขบนหน้าเว็บกับในรายงานจะได้ตรงกัน"""
+    return _summarize_by_owasp(rows)

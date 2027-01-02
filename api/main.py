@@ -87,12 +87,14 @@ def _execute_scan(job_id, target_config, owasp_categories, depth, tool_overrides
         JOBS[job_id]["progress"] = {"done": done, "total": total, "label": label}
 
     try:
+        tool_errors: dict = {}
         rows, tool_plan, scan_id = run_scan(
             target_config,
             owasp_categories=owasp_categories,
             depth=depth,
             tool_overrides=tool_overrides,
             on_progress=on_progress,
+            tool_errors=tool_errors,
         )
         summary = summarize_by_owasp(rows)
 
@@ -104,6 +106,7 @@ def _execute_scan(job_id, target_config, owasp_categories, depth, tool_overrides
             "raw": rows,
             "summary": summary,
             "tool_plan": tool_plan,
+            "tool_errors": tool_errors,
             "scan_id": scan_id,
         }
         JOBS[job_id]["finished_at"] = time.time()

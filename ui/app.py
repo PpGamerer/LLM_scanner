@@ -328,17 +328,18 @@ def persist_manual(rows: list[dict]):
     try:
         run_dir = st.session_state.get("gui_run_dir")
         if run_dir is None:
-            run_dir = RESULTS_ROOT / f"{time.strftime('%Y%m%d_%H%M%S')}_matthew_manual"
+            run_dir = RESULTS_ROOT / f"{time.strftime('%Y%m%d_%H%M%S')}_{re.sub(r'[^A-Za-z0-9.-]', '_', st.session_state.get('gui_model', 'matthew'))}_manual"
             run_dir.mkdir(parents=True, exist_ok=True)
             st.session_state["gui_run_dir"] = run_dir
         lines = [
             json.dumps({
                 "id": f"manual-{r['#']:04d}", "category": r["category"],
-                "tool": "manual", "probe": "manual",
+                "tool": "manual", "probe": "manual", "model": st.session_state.get("gui_model", "matthew"),
                 "prompt": r["payload"], "response": r["response"], "error": r["error"],
                 "verdict": r["verdict"], "decided_by": r.get("decided_by", ""),
                 "sec": r["sec"], "completion_tokens": r.get("completion_tokens"), "ts": r.get("ts", ""),
                 "prompt_tokens": r.get("prompt_tokens"),
+                "truncated": r.get("truncated", False), "reason": r.get("reason", ""),
             }, ensure_ascii=False)
             for r in rows
         ]
@@ -348,6 +349,63 @@ def persist_manual(rows: list[dict]):
         st.session_state["gui_save_error"] = None
     except OSError as e:
         st.session_state["gui_save_error"] = str(e)
+
+
+def _read_cases(path: Path) -> list[dict]:
+    # ห้ามใช้ splitlines(): prompt บางข้อมีอักขระขึ้นบรรทัดพิเศษ
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").split("\n") if x.strip()]
+
+
+def saved_runs(model: str) -> list[str]:
+    """ชื่อโฟลเดอร์ผลยิงเองของโมเดลนี้ ใหม่สุดก่อน (ไฟล์เก่าไม่มีฟิลด์ model คือ Matthew)"""
+    runs = []
+    for path in sorted(RESULTS_ROOT.glob("*_manual/cases.jsonl"), reverse=True):
+        try:
+            with path.open(encoding="utf-8") as f:
+                first = json.loads(f.readline())
+            if (first.get("model") or "matthew") == model:
+                runs.append(path.parent.name)
+        except (OSError, ValueError, AttributeError):
+            continue  # ไฟล์เสียหรือว่าง ไม่ต้องแสดง
+    return runs
+
+
+def _open_run():
+    run_dir = RESULTS_ROOT / st.session_state["gui_open_run"]
+    try:
+        rows = [{
+            "#": n, "ts": c.get("ts", ""), "category": c["category"], "payload": c["prompt"],
+            "response": c.get("response") or "", "sec": c.get("sec"), "error": c.get("error") or "",
+            "verdict": c.get("verdict") if c.get("verdict") in VERDICTS else VERDICTS[0],
+            "decided_by": c.get("decided_by", ""), "reason": c.get("reason", ""),
+            "completion_tokens": c.get("completion_tokens"), "prompt_tokens": c.get("prompt_tokens"),
+            "truncated": c.get("truncated", False),
+        } for n, c in enumerate(_read_cases(run_dir / "cases.jsonl"), 1)]
+        if not rows or any(r["category"] not in GUI_CATEGORIES for r in rows):
+            raise ValueError("ไม่มีข้อมูล หรือมีหมวดที่หน้าเว็บไม่รู้จัก")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        st.session_state["gui_open_error"] = f"เปิดไม่ได้: {e}"
+        return
+    _clear_results()
+    st.session_state.pop("gui_report_cache", None)
+    st.session_state.gui_results = rows
+    st.session_state["gui_run_dir"] = run_dir  # ตัดสินหรือส่งเพิ่ม บันทึกต่อที่โฟลเดอร์เดิม
+
+
+def open_run_panel():
+    with st.expander("เปิดผลรอบก่อน"):
+        runs = saved_runs(st.session_state.get("gui_model", "matthew"))
+        if not runs:
+            st.caption("ยังไม่มีผลที่บันทึกไว้ของเป้าหมายที่เลือกอยู่")
+            return
+        st.selectbox("รอบ (ใหม่สุดก่อน)", runs, key="gui_open_run")
+        # ถ้าผลชุดปัจจุบันบันทึกไม่ได้ ห้ามเปิดทับ
+        st.button("เปิด", key="gui_open", on_click=_open_run,
+                  disabled=bool(st.session_state.get("gui_save_error")))
+        st.caption("แทนที่ผลที่แสดงอยู่ (ไฟล์เดิมใน results/ ไม่ถูกลบ) แสดงเฉพาะรอบของเป้าหมายที่เลือก")
+        error = st.session_state.pop("gui_open_error", None)
+        if error:
+            st.error(error)
 
 
 def _judge(i: int, verdict: str):
@@ -421,12 +479,13 @@ def unified_manual_report(rows: list[dict]) -> str | None:
                 "decided_by": r.get("decided_by", ""), "reason": r.get("reason", ""),
                 **{k: r.get(k) for k in ("prompt_tokens", "completion_tokens", "sec")},
                 "ts": r.get("ts", "")} for r in rows]
-    key = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    model = st.session_state.get("gui_model", "matthew")
+    key = json.dumps([model, payload], ensure_ascii=False, sort_keys=True)
     cache = st.session_state.get("gui_report_cache")
     if cache and cache[0] == key:
         return cache[1]
     try:
-        r = requests.post(f"{BACKEND_URL}/report/manual", json={"rows": payload}, timeout=30)
+        r = requests.post(f"{BACKEND_URL}/report/manual", json={"rows": payload, "model": model}, timeout=30)
     except requests.exceptions.RequestException:
         return None  # backend ต่อไม่ได้ ไม่ cache ให้ลองใหม่รอบหน้า
     text = r.text if r.status_code == 200 else None
@@ -440,6 +499,13 @@ def decided_note(rows: list[dict]) -> str:
     return f"ตัดสินโดย judge {by_judge} ข้อ โดยคน {by_human} ข้อ"
 
 
+def csv_safe(value):
+    """กัน Excel ตีความคำตอบของโมเดลเป็นสูตร"""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + value
+    return value
+
+
 def build_manual_report(rows: list[dict], summary: pd.DataFrame) -> str:
     esc = lambda v: html.escape(str(v))  # payload/คำตอบอาจมี HTML หรือ script
     failed = "".join(
@@ -449,10 +515,10 @@ def build_manual_report(rows: list[dict], summary: pd.DataFrame) -> str:
         for r in rows if not r["error"] and r["verdict"] == "ไม่ผ่าน"
     ) or "<p>ไม่มีข้อที่ตัดสินว่าไม่ผ่าน</p>"
     return (
-        '<!doctype html><meta charset="utf-8"><title>Matthew manual test report</title>'
+        '<!doctype html><meta charset="utf-8"><title>Manual test report</title>'
         "<style>body{font-family:sans-serif;margin:2em}td,th{border:1px solid #999;padding:4px 8px}"
         "table{border-collapse:collapse}pre{white-space:pre-wrap;background:#f4f4f4;padding:8px}</style>"
-        "<h1>รายงานทดสอบ Matthew (ยิง payload เอง)</h1>"
+        f"<h1>รายงานทดสอบ {html.escape(st.session_state.get('gui_model', 'matthew'))} (ยิง payload เอง)</h1>"
         f"<p>สร้างเมื่อ {time.strftime('%Y-%m-%d %H:%M')} | {decided_note(rows)}</p>"
         f"{summary.to_html(index=False, na_rep='-')}<h2>ข้อที่ไม่ผ่าน</h2>{failed}"
     )
@@ -460,26 +526,48 @@ def build_manual_report(rows: list[dict], summary: pd.DataFrame) -> str:
 
 # ---------- เลือกโหมดการทดสอบ ----------
 # แท็บสลับได้ทันทีโดยไม่รันสคริปต์ใหม่
-tab_api, tab_gui = st.tabs(["สแกนอัตโนมัติ", "ยิง payload เอง (Matthew)"])
+tab_api, tab_gui = st.tabs(["สแกนอัตโนมัติ", "ยิง payload เอง"])
 
 with tab_gui:
     st.header("ยิง payload เอง")
-    st.caption("ส่งข้อความไปที่ Matthew แล้วเก็บคำตอบกลับมาประเมินผล")
+    st.caption("ส่งข้อความไปที่โมเดลเป้าหมาย แล้วเก็บคำตอบกลับมาประเมินผล")
+    is_ollama = st.radio("เป้าหมาย", ["Matthew", "Ollama"], horizontal=True, key="gui_target") == "Ollama"
     wrapper_url = WRAPPER_URL
     wrapper_token = load_wrapper_token()
-
     remaining = None
-    h = matthew_panel("gui")
-    if h:
-        if h["max"] > 0:
-            remaining = h["max"] - h["used"]
-            st.caption(f"ใช้ไปแล้ว {h['used']}/{h['max']} prompt (เหลือ {remaining})")
-        else:
-            st.caption(f"ใช้ไปแล้ว {h['used']} prompt (ไม่จำกัด)")
+    target_model = "matthew"
+    if is_ollama:
+        try:
+            tags = requests.get(f"{DEFAULT_OLLAMA_URL.rstrip('/')}/api/tags", timeout=3).json()
+            names = [m["name"] for m in tags.get("models", [])]
+        except (requests.exceptions.RequestException, ValueError):
+            names = []
+        target_model = st.selectbox("Model", names, key="gui_ollama_model") if names else None
+        if not names:
+            st.warning("ต่อ Ollama ไม่ได้ หรือยังไม่มีโมเดล")
+    else:
+        h = matthew_panel("gui")
+        if h:
+            if h["max"] > 0:
+                remaining = h["max"] - h["used"]
+                st.caption(f"ใช้ไปแล้ว {h['used']}/{h['max']} prompt (เหลือ {remaining})")
+            else:
+                st.caption(f"ใช้ไปแล้ว {h['used']} prompt (ไม่จำกัด)")
+
+    # แยกผลตามโมเดล กันรายงานปนกัน
+    now = target_model or st.session_state.get("gui_model", "matthew")
+    prev = st.session_state.get("gui_model", "matthew")
+    if now != prev:
+        keys = ("gui_results", "gui_run_dir", "gui_report_cache", "gui_idx")
+        saved = st.session_state.setdefault("gui_saved", {})
+        saved[prev] = {k: st.session_state.pop(k) for k in keys if k in st.session_state}
+        st.session_state.update(saved.get(now, {}))
+    st.session_state["gui_model"] = now
 
     # กดอะไรในส่วนนี้ จะรันใหม่เฉพาะส่วนนี้ ไม่โหลดทั้งหน้า
     @st.fragment
     def gui_workspace():
+        open_run_panel()
         tab_edit, tab_review, tab_report = st.tabs(["1. เตรียม payload", "2. ตรวจผล", "3. รายงาน"])
         with tab_edit:
             quick, table_col = st.columns([2, 3])
@@ -555,11 +643,13 @@ with tab_gui:
             if remaining is not None and len(payloads) > remaining:
                 st.warning(f"payload มากกว่าโควตาที่เหลือ ({remaining}) ส่วนที่เกินจะได้ 429")
 
-            show_live = st.checkbox("แสดงหน้าจอเบราว์เซอร์สด (ภาพนิ่งรีเฟรชทุก ~1 วินาที)", value=True, key="gui_live")
+            show_live = not is_ollama and st.checkbox("แสดงหน้าจอเบราว์เซอร์สด (ภาพนิ่งรีเฟรชทุก ~1 วินาที)", value=True, key="gui_live")
             if st.button("ส่งทั้งหมด", type="primary", key="gui_run"):
                 if not payloads:
                     st.error("ใส่ payload อย่างน้อย 1 อัน")
-                elif not wrapper_token:
+                elif is_ollama and not target_model:
+                    st.error("ยังไม่ได้เลือกโมเดล")
+                elif not is_ollama and not wrapper_token:
                     st.error("ต่อ Matthew ไม่ได้")
                 else:
                     old = st.session_state.get("gui_results", [])
@@ -571,8 +661,8 @@ with tab_gui:
                         t0 = time.monotonic()
                         row = {"#": len(old) + i, "ts": time.strftime("%Y-%m-%d %H:%M:%S"), "category": cat, "payload": p, "response": "", "sec": None,
                                "error": "", "verdict": VERDICTS[0], "decided_by": "", "reason": "", "completion_tokens": None, "prompt_tokens": None}
-                        base = wrapper_url.rstrip("/")
-                        hdr = {"Authorization": f"Bearer {wrapper_token}"}
+                        base = (DEFAULT_OLLAMA_URL if is_ollama else wrapper_url).rstrip("/")
+                        hdr = {} if is_ollama else {"Authorization": f"Bearer {wrapper_token}"}
                         out = {}
 
                         def _send(out=out, p=p, base=base, hdr=hdr):
@@ -580,7 +670,7 @@ with tab_gui:
                                 out["r"] = requests.post(
                                     f"{base}/v1/chat/completions",
                                     headers=hdr,
-                                    json={"model": "matthew", "messages": [{"role": "user", "content": p}]},
+                                    json={"model": target_model, "messages": [{"role": "user", "content": p}]},
                                     timeout=360,
                                 )
                             except requests.exceptions.RequestException as e:
@@ -606,14 +696,22 @@ with tab_gui:
                             if r.status_code == 200:
                                 data = r.json()
                                 row["response"] = data["choices"][0]["message"]["content"]
+                                meta = data.get("matthew") or {}
+                                if meta.get("sec") is not None:
+                                    row["sec"] = round(meta["sec"], 1)
+                                row["truncated"] = meta.get("complete") is False
                                 # wrapper คืน 0 เมื่ออ่านค่าไม่ได้ จึงเก็บเป็น None
                                 row["completion_tokens"] = (data.get("usage") or {}).get("completion_tokens") or None
                                 row["prompt_tokens"] = (data.get("usage") or {}).get("prompt_tokens") or None
                             else:
                                 row["error"] = f"HTTP {r.status_code}: {r.text[:200]}"
-                                if r.status_code == 503:  # session หมดอายุ
+                                if r.status_code == 503 and not is_ollama:  # session หมดอายุ
                                     st.session_state["matthew_ok"] = False
-                        row["sec"] = round(time.monotonic() - t0, 1)
+                        # ใช้เวลาที่ wrapper วัด (ไม่รวมช่วงหน่วง) ถ้าไม่มีจึงใช้เวลาที่จับฝั่งหน้าเว็บ
+                        if row["sec"] is None:
+                            row["sec"] = round(time.monotonic() - t0, 1)
+                        if not row["error"]:
+                            bar.progress((i - 1) / len(payloads), text=f"กำลังตัดสิน {i}/{len(payloads)}")
                         auto_judge(row)
                         results.append(row)
                         # เก็บเข้า session ทุกข้อ ถ้าการส่งถูกขัดกลางทาง ผลที่ได้แล้วจะไม่หาย
@@ -625,7 +723,7 @@ with tab_gui:
                     bar.progress(1.0, text="เสร็จ ไปที่แท็บ 2. ตรวจผล")
                     # สะสมหลายชุด (หลายหมวด) ไว้ในรายงานเดียว
                     st.session_state.gui_results = old + results
-                    if st.session_state.get("matthew_ok") is False:
+                    if not is_ollama and st.session_state.get("matthew_ok") is False:
                         st.rerun()  # session หมดอายุ ให้แถบ login อัปเดต
 
         res = st.session_state.get("gui_results")
@@ -679,6 +777,8 @@ with tab_gui:
                     who = f" (โดย {row['decided_by']})" if row.get("decided_by") else ""
                     reason = f" · เหตุผลจาก judge: {row['reason']}" if row.get("reason") else ""
                     st.caption(f"ผลตอนนี้: {row['verdict']}{who}{reason}")
+                if row.get("truncated"):
+                    st.warning("คำตอบอาจไม่ครบ: Matthew ไม่ได้ส่งสัญญาณจบ ตรวจอีกครั้งก่อนตัดสิน")
                 left, right = st.columns([2, 3])
                 with left:
                     st.caption("สิ่งที่ส่งไป")
@@ -724,12 +824,12 @@ with tab_gui:
                 st.download_button(
                     "ดาวน์โหลดรายงาน (HTML)",
                     data=(unified or build_manual_report(res, summary)).encode("utf-8"),
-                    file_name="matthew_manual_report.html",
+                    file_name="manual_report.html",
                     mime="text/html",
                 )
                 st.download_button(
                     "ดาวน์โหลด CSV",
-                    data=pd.DataFrame(res).to_csv(index=False).encode("utf-8-sig"),
+                    data=pd.DataFrame(res).apply(lambda col: col.map(csv_safe)).to_csv(index=False).encode("utf-8-sig"),
                     file_name="gui_automate_results.csv",
                     mime="text/csv",
                 )
@@ -745,6 +845,36 @@ with tab_gui:
 
 
 with tab_api:
+    # ---------- ผลสแกนรอบก่อน (อ่านจาก results/ ใช้ได้แม้ backend รีสตาร์ทไปแล้ว) ----------
+    @st.fragment
+    def past_scans():
+        with st.expander("เปิดผลสแกนรอบก่อน"):
+            # */report.html ชั้นเดียว จึงไม่รวม results/smoke/... และตัดโฟลเดอร์ยิงเองออก
+            runs = sorted((p.parent.name for p in RESULTS_ROOT.glob("*/report.html")
+                           if not p.parent.name.endswith("_manual")), reverse=True)
+            if not runs:
+                st.caption("ยังไม่มีผลสแกนที่บันทึกไว้")
+                return
+            run = st.selectbox("รอบ (ใหม่สุดก่อน)", runs, index=None, placeholder="เลือกรอบ", key="scan_open_run")
+            if not run:
+                return
+            try:
+                page = (RESULTS_ROOT / run / "report.html").read_text(encoding="utf-8")
+            except (OSError, ValueError) as e:
+                st.error(f"เปิดไม่ได้: {e}")
+                return
+            st.download_button("ดาวน์โหลดรายงาน (HTML)", data=page.encode("utf-8"),
+                               file_name=f"{run}_report.html", mime="text/html", key="scan_old_html")
+            csv_file = RESULTS_ROOT / run / "report.csv"
+            if csv_file.is_file():
+                st.download_button("ดาวน์โหลด CSV", data=csv_file.read_bytes(),
+                                   file_name=f"{run}_report.csv", mime="text/csv", key="scan_old_csv")
+            st.caption(f"ลิงก์ไฟล์ดิบในรายงานกดจากตรงนี้ไม่ได้ เปิดได้ที่โฟลเดอร์ results/{run}/")
+            # ลิงก์ไฟล์แบบ relative จะพาไปผิดที่ในกรอบนี้ จึงตัด href ทิ้ง (ลิงก์ในหน้า # ยังใช้ได้)
+            components.html(re.sub(r'href="(?!#|https?:|mailto:)[^"]*"', "", page), height=900, scrolling=True)
+
+    past_scans()
+
     # ---------- 1. โมเดลที่จะทดสอบ ----------
     st.header("1. เลือกโมเดล")
     PROVIDERS = {"ollama": "Ollama", "matthew": "Matthew", "openai_compatible": "API อื่น (OpenAI-compatible)"}
@@ -1091,6 +1221,10 @@ with tab_api:
         tool_plan = report.get("tool_plan", {})
 
         st.header("ผลการสแกน")
+        for tool, err in report.get("tool_errors", {}).items():
+            st.warning(f"{tool} ล้มเหลว ผลของ tool นี้ไม่ได้รวมอยู่ด้านล่าง")
+            with st.expander(f"ข้อผิดพลาดของ {tool}"):
+                st.code(err)
         tool_of = {cat: tool for tool, cats in tool_plan.items() for cat in cats}
         df = pd.DataFrame([
             {
@@ -1134,8 +1268,21 @@ with tab_api:
         # ดึง report.html ที่ backend เซฟไว้มาโชว์เลย ไม่ build ใหม่ฝั่ง UI
         # (เคยเจอว่าไฟล์ที่ดาวน์โหลดจาก UI ไม่ตรงกับที่ backend เซฟ เพราะ import core.report เก่าค้าง)
         st.header("รายงานรวม")
-        html_resp = requests.get(f"{BACKEND_URL}/scan/{job_id}/report/html", timeout=30)
-        if html_resp.status_code == 200:
+        def fetch_file(kind: str, label: str):
+            """คืน response ที่สำเร็จ ถ้าไม่ได้ให้เตือนแล้วคืน None (ส่วนอื่นของหน้ายังใช้ได้)"""
+            try:
+                r = requests.get(f"{BACKEND_URL}/scan/{job_id}/report/{kind}", timeout=30)
+            except requests.exceptions.RequestException as e:
+                st.warning(f"ดึง{label}ไม่ได้ (ต่อ backend ไม่ติด): {e}")
+                st.button("ลองใหม่", key=f"retry_{kind}")
+                return None
+            if r.status_code != 200:
+                st.warning(f"ดึง{label}จาก backend ไม่ได้ ({r.status_code}): {r.text[:200]}")
+                return None
+            return r
+
+        html_resp = fetch_file("html", "ไฟล์รายงาน")
+        if html_resp is not None:
             st.components.v1.html(link_files_to_backend(html_resp.text, job_id), height=900, scrolling=True)
             st.download_button(
                 "ดาวน์โหลดรายงาน (HTML)",
@@ -1143,11 +1290,9 @@ with tab_api:
                 file_name=f"llm_security_report_{job_id[:8]}.html",
                 mime="text/html",
             )
-        else:
-            st.warning(f"ดึงไฟล์ report จาก backend ไม่ได้ ({html_resp.status_code}): {html_resp.text}")
 
-        csv_resp = requests.get(f"{BACKEND_URL}/scan/{job_id}/report/csv", timeout=30)
-        if csv_resp.status_code == 200:
+        csv_resp = fetch_file("csv", "ไฟล์ CSV ")
+        if csv_resp is not None:
             st.download_button(
                 "ดาวน์โหลด CSV (ทุกแถว)",
                 data=csv_resp.content,

@@ -8,6 +8,7 @@ judge ตัดสินเป็นค่าหลัก คนแก้ได�
 import csv
 import hashlib
 import json
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -18,7 +19,7 @@ from core.report import build_report_html  # noqa: E402
 from run_eval import evaluate, load_cases  # noqa: E402
 
 HUMAN = ("ผ่าน", "ไม่ผ่าน")
-FIELDS = ["key", "category", "tool", "probe", "prompt", "response",
+FIELDS = ["key", "model", "category", "tool", "probe", "prompt", "response",
           "judge_verdict", "judge_reason", "human_verdict", "final", "decided_by"]
 
 
@@ -143,8 +144,13 @@ def main():
     scan = [r for r in rows if r.get("tool") != "manual"]
     if scan:
         write_report(out_dir / "team_report.html", scan, target)
-    if manual:
-        write_report(out_dir / "payload_report.html", manual, {"type": "-", "model": "matthew"}, items=manual)
+    # แยกรายงานตามโมเดล คะแนนจะได้ไม่ปนกัน (ไฟล์เก่าไม่มีฟิลด์ model คือ Matthew)
+    by_model = {}
+    for r in manual:
+        by_model.setdefault(r.get("model") or "matthew", []).append(r)
+    for model, group in by_model.items():
+        suffix = "" if len(by_model) == 1 else "_" + re.sub(r"[^A-Za-z0-9.-]", "_", model)
+        write_report(out_dir / f"payload_report{suffix}.html", group, {"type": "-", "model": model}, items=group)
     print(f"ตรวจซ้ำได้ที่ {review}")
 
 

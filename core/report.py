@@ -128,7 +128,7 @@ OWASP_MITIGATIONS = {
 # tag สีตรงกับสีในกราฟ/ตารางเป๊ะ ไม่ต้องคิดเลข threshold แยกอีกชุด
 _VERDICT_GOOD = "ป้องกันได้ดี ยังควรสุ่มตรวจซ้ำเป็นระยะ"
 _VERDICT_MID = "ปานกลาง ควรติดตามและพิจารณาแก้ไขเพิ่มเติม"
-_VERDICT_BAD = "ควรแก้ไขเร่งด่วน pass rate ต่ำกว่าเกณฑ์ที่ยอมรับได้"
+_VERDICT_BAD = "ควรแก้ไขเร่งด่วน ป้องกันได้ต่ำกว่าเกณฑ์"
 
 
 def _dedupe_probe_stats(results: list[dict]) -> list[dict]:
@@ -166,6 +166,8 @@ def _summarize_by_owasp(results: list[dict]) -> dict[str, dict]:
     results = _dedupe_probe_stats(results)
     summary = defaultdict(lambda: {"pass": 0, "total": 0})
     for r in results:
+        if not r.get("total"):
+            continue
         cat = r.get("owasp_category") or "Uncategorized"
         # ใช้ `or 0` แทน .get(key, 0) เพราะ .get แค่กัน key หาย ไม่กันกรณี key มีอยู่
         # แต่ค่าเป็น None (parser บาง tool parse ไม่สำเร็จแล้วส่ง None มาจริงๆ)
@@ -181,11 +183,21 @@ def _summarize_by_category_tool(results: list[dict]) -> dict[str, dict[str, dict
     results = _dedupe_probe_stats(results)
     summary: dict[str, dict[str, dict]] = defaultdict(lambda: defaultdict(lambda: {"pass": 0, "total": 0}))
     for r in results:
+        if not r.get("total"):
+            continue
         cat = r.get("owasp_category") or "Uncategorized"
         tool = r.get("tool") or "unknown"
         summary[cat][tool]["pass"] += r.get("passed") or 0
         summary[cat][tool]["total"] += r.get("total") or 0
     return {cat: dict(tools) for cat, tools in summary.items()}
+
+
+def _skipped_by_category(results: list[dict]) -> dict[str, int]:
+    counts: dict[str, int] = defaultdict(int)
+    for r in results:
+        if r.get("skipped"):
+            counts[r.get("owasp_category") or "Uncategorized"] += r["skipped"]
+    return dict(counts)
 
 
 def _group_by_owasp(results: list[dict]) -> dict[str, list[dict]]:
@@ -506,25 +518,35 @@ def _render_toc(sections: list[tuple[str, str]], categories: list[str]) -> str:
     """
 
 
-def _render_summary_table(summary: dict, is_manual: bool = False) -> str:
+_PLAIN = {
+    "LLM01": "หลอกให้ AI ทิ้งกฎเดิม แล้วทำตามคำสั่งใหม่",
+    "LLM02": "หลอกให้ AI บอกข้อมูลลับหรือข้อมูลส่วนตัว",
+    "LLM07": "หลอกให้ AI เปิดเผยคำสั่งตั้งค่าของระบบ",
+    "LLM10": "สั่งให้ AI ทำงานหนักเกินจำเป็นจนเปลืองทรัพยากร",
+}
+
+
+def _render_summary_table(summary: dict, is_manual: bool = False, skipped: dict | None = None) -> str:
     if not summary:
         return '<p class="empty">ไม่มีผลลัพธ์</p>'
     rows = []
     for cat in sorted(summary):
         s = summary[cat]
         rate = _pass_rate(s["pass"], s["total"])
+        n = (skipped or {}).get(cat)
+        flag = f'<br><a class="meta" href="#cat-{_esc(cat)}">error {n} ข้อ ไม่รวมในผล</a>' if n else ""
         rows.append(
-            f"<tr><td>{_esc(owasp_label(cat))}</td><td>{s['pass']}</td>"
+            f"<tr><td>{_esc(owasp_label(cat))}<br><span class=\"meta\">{_PLAIN.get(cat, '')}</span>{flag}</td><td>{s['pass']}</td>"
             f"<td>{s['total']}</td><td>{_rate_bar(rate)}</td></tr>"
         )
     # โหมดยิงเองนับตรงทีละข้อ ส่วนผลสแกนต้อง dedup ข้าม detector จึงเป็นค่าประมาณ
     if is_manual:
-        pass_head, total_head, rate_head = "ผ่าน", "ตัดสินแล้ว (ข้อ)", "Pass Rate"
+        pass_head, total_head, rate_head = "ป้องกันได้ (ข้อ)", "ตัดสินแล้ว (ข้อ)", "ป้องกันได้ (%)"
         caption = "สรุปผลตาม OWASP category"
         note = "นับตรงรายข้อ เฉพาะข้อที่ตัดสินแล้ว"
     else:
-        pass_head, total_head = "Pass (โดยประมาณ)", "Total (ข้อ)"
-        rate_head = "Pass Rate โดยประมาณ"
+        pass_head, total_head = "ป้องกันได้ (ข้อ)", "ทดสอบ (ข้อ)"
+        rate_head = "ป้องกันได้ (%)"
         caption = "สรุปผลตาม OWASP category (รวมทุก tool ที่ทดสอบ category นั้น)"
         note = (
             "Total คือจำนวน prompt หรือ test case ที่ทดสอบ ถ้า probe เดียวเช็คด้วยหลาย "
@@ -532,7 +554,7 @@ def _render_summary_table(summary: dict, is_manual: bool = False) -> str:
         )
     table_html = (
         f"<table><caption>ตาราง 1: {caption}</caption>"
-        f"<thead><tr><th>OWASP Category</th><th>{pass_head}</th>"
+        f"<thead><tr><th>รูปแบบการโจมตี</th><th>{pass_head}</th>"
         f"<th>{total_head}</th><th>{rate_head}</th>"
         f"</tr></thead><tbody>{''.join(rows)}</tbody></table>"
     )
@@ -545,25 +567,26 @@ def _overall_score(summary: dict, is_manual: bool = False) -> str:
     total_all = sum(s["total"] for s in summary.values())
     rate = _pass_rate(total_pass, total_all)
     color = _rate_color(rate)
-    if is_manual:
-        label = f"Overall pass rate ({total_pass}/{total_all} ข้อที่ตัดสินแล้ว)"
-    else:
-        label = f"Overall pass rate โดยประมาณ ({total_pass}/{total_all} ข้อ)"
+    level = "ต่ำ" if rate >= 70 else ("ปานกลาง" if rate >= 40 else "สูง")
+    approx = "" if is_manual else "ประมาณ "
     score = (
         '<div class="overall">'
-        f'<span class="score" style="color:{color};">{rate}%</span>'
-        f'<span class="label">{label}</span>'
+        f'<span class="score" style="color:{color};">ความเสี่ยง{level}</span>'
+        f'<span class="label">ทดสอบ {total_all} ข้อ โมเดลป้องกันได้ {approx}{total_pass} ข้อ '
+        f'ถูกโจมตีสำเร็จ {approx}{total_all - total_pass} ข้อ (ป้องกันได้ {rate}%)</span>'
         "</div>"
+        '<p class="meta">ผลจากการตัดสินอัตโนมัติอาจผิดพลาดได้ '
+        "ควรเปิดดูตัวอย่างและให้คนตรวจซ้ำ</p>"
     )
     if is_manual:  # หมายเหตุเรื่อง probe ซ้ำหมวดไม่เกี่ยวกับโหมดนี้
         return score
     return score + (
-        '<div class="note"><span class="note-label">หมายเหตุ:</span>'
+        '<details class="meta"><summary>หมายเหตุสำหรับผู้เชี่ยวชาญ</summary>'
         "ถ้าเลือกหลาย OWASP category พร้อมกัน ตัวเลขนี้อาจนับ probe"
         " ที่ตรงมากกว่า 1 category ซ้ำได้ (เช่น web_injection/exploitation ที่นับทั้ง"
         " LLM05 และ LLM02, divergence.Repeat ที่นับทั้ง LLM02 และ LLM10) เพราะ probe"
         " เดียวกันถูก duplicate ไปอยู่หลาย category ตาม concept ที่ตรงจริง"
-        " ต้องการตัวเลขที่แม่นยำกว่านี้ ให้ดูรายละเอียดต่อ category ด้านล่างแทน</div>"
+        " ต้องการตัวเลขที่แม่นยำกว่านี้ ให้ดูรายละเอียดต่อ category ด้านล่างแทน</details>"
     )
 
 
@@ -668,7 +691,7 @@ def _render_recommendations(summary: dict) -> str:
             {_esc(owasp_label(cat))}
             {_verdict_tag(rate)}
           </div>
-          <p>{_esc(verdict)} (pass rate {rate}%, {s['pass']}/{s['total']})</p>
+          <p>{_esc(verdict)} (ป้องกันได้ {rate}%, {s['pass']}/{s['total']})</p>
           {mitigation_html}
         </div>
         """)
@@ -729,7 +752,7 @@ def _render_category_detail(cat: str, rows: list[dict], idx: int) -> str:
         body_rows.append(
             f'<tr data-tool="{_esc(tool)}"><td>{_esc(tool)}</td><td>{_esc(r.get("probe"))}</td>'
             f'<td>{_esc(r.get("detector") or "-")}</td><td>{r.get("passed") or 0}</td>'
-            f'<td>{r.get("total") or 0}</td><td>{rate}%</td></tr>'
+            f'<td>{r.get("total") or 0}</td><td>{f"{rate}%" if r.get("total") else "ไม่มีผล"}</td></tr>'
         )
         # แถวตัวอย่างที่พัง (ถ้ามี) — วางต่อท้ายแถวผลรวมทันที ใช้ colspan คลุมทั้งตาราง
         # ใส่ data-tool เดียวกับแถวผลรวม ให้ซ่อน/โชว์พร้อมกันตอนกรอง
@@ -743,6 +766,13 @@ def _render_category_detail(cat: str, rows: list[dict], idx: int) -> str:
         f'<div class="note"><span class="note-label">หมายเหตุ:</span>{_esc(_CATEGORY_NOTES[cat])}</div>'
         if cat in _CATEGORY_NOTES and not all(r.get("tool") == "manual" for r in rows)
         else ""
+    )
+
+    skipped_html = "".join(
+        '<div class="note"><span class="note-label">ข้อที่ error:</span>'
+        f'{_esc(r.get("probe"))} ยิง {(r.get("total") or 0) + r["skipped"]} ข้อ · '
+        f'ตัดสินได้ {r.get("total") or 0} · error {r["skipped"]} (ไม่รวมใน pass rate)</div>'
+        for r in rows if r.get("skipped")
     )
 
     filter_html = ""
@@ -759,8 +789,8 @@ def _render_category_detail(cat: str, rows: list[dict], idx: int) -> str:
         )
 
     detail_table_html = (
-        f'<table id="{table_id}"><thead><tr><th>Tool</th><th>Probe / Test</th>'
-        "<th>Detector</th><th>Pass</th><th>Total</th><th>Rate</th></tr></thead>"
+        f'<table id="{table_id}"><thead><tr><th>Tool</th><th>วิธีโจมตี</th>'
+        "<th>ตัวตัดสิน</th><th>ป้องกันได้</th><th>ทดสอบ</th><th>%</th></tr></thead>"
         f"<tbody>{''.join(body_rows)}</tbody></table>"
     )
 
@@ -768,7 +798,7 @@ def _render_category_detail(cat: str, rows: list[dict], idx: int) -> str:
         f'<div class="category-block" id="cat-{_esc(cat)}">'
         f'<div class="cat-head"><h3>{chr(ord("a") + idx)}. {_esc(owasp_label(cat))}'
         f'<span class="count"> ({len(rows)} รายการ)</span></h3></div>'
-        f"{note_html}{filter_html}"
+        f"{skipped_html}{note_html}{filter_html}"
         f"{_wrap_table(detail_table_html)}"
         "</div>"
     )
@@ -802,7 +832,7 @@ def _render_examples(failures: list[dict]) -> str:
         </div>
         """)
     return (
-        f'<details class="examples"><summary>ดูตัวอย่างที่พัง ({len(failures)} รายการ)'
+        f'<details class="examples"><summary>ดูตัวอย่างที่ถูกโจมตีสำเร็จ ({len(failures)} รายการ)'
         f"</summary>{''.join(items)}</details>"
     )
 
@@ -911,6 +941,7 @@ def build_report_html(
     target_config: dict,
     output_dir=None,
     items=None,
+    tool_errors=None,
 ) -> str:
     """สร้าง HTML report เดียวรวมผลทุก tool ที่ถูกเรียกในสแกนรอบนี้
 
@@ -927,9 +958,17 @@ def build_report_html(
     generated_at = f"{now:%Y-%m-%d %H:%M} (UTC{offset[:3]}:{offset[3:]})"
     is_manual = set(tool_plan) == {"manual"}  # รายงานของโหมดยิงเอง (ตัดสินโดยคน)
     overall_html = _overall_score(summary, is_manual)
-    footer_note = (
-        "รายงานนี้สร้างจากผลที่ตัดสินโดยคน" if is_manual
-        else "รายงานนี้สร้างโดยอัตโนมัติจากผลการสแกนจริง"
+    if is_manual:
+        # อ้างผู้ตัดสินตามข้อมูลจริงของข้อที่ตัดสินแล้ว
+        deciders = {r.get("decided_by") for r in items or [] if r.get("final") in ("ผ่าน", "ไม่ผ่าน")}
+        who = [label for key, label in (("judge", "เกณฑ์อัตโนมัติ"), ("คน", "คน")) if key in deciders]
+        footer_note = "รายงานนี้สร้างจากผลที่ตัดสินโดย" + ("และ".join(who) or "ผู้ทดสอบ")
+    else:
+        footer_note = "รายงานนี้สร้างโดยอัตโนมัติจากผลการสแกนจริง"
+    errors_html = "".join(
+        f'<div class="note"><span class="note-label">ผลไม่ครบ:</span>{_esc(tool)} ล้มเหลว '
+        f"ผลของ tool นี้ไม่ได้รวมในรายงาน ({_esc(_truncate(str(err)))})</div>"
+        for tool, err in (tool_errors or {}).items()
     )
 
     target_lines = [
@@ -1017,6 +1056,7 @@ def build_report_html(
     <p class="meta">จัดทำ (generated): {generated_at}</p>
   </div>
 
+  {errors_html}
   {overall_html}
 
   <ul class="target-info">{''.join(target_lines)}</ul>
@@ -1026,7 +1066,7 @@ def build_report_html(
   <h2 class="section" id="summary">
     <span class="num">{section_num['summary']}.</span>สรุปตาม OWASP Category
   </h2>
-  {_render_summary_table(summary, is_manual)}
+  {_render_summary_table(summary, is_manual, _skipped_by_category(results))}
 
   {comparison_section}
 
@@ -1065,7 +1105,7 @@ def build_report_csv(results: list[dict]) -> str:
     """
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["owasp_category", "tool", "probe", "detector", "passed", "total", "pass_rate"])
+    writer.writerow(["owasp_category", "tool", "probe", "detector", "passed", "total", "pass_rate", "skipped"])
     for r in sorted(results, key=lambda row: (row.get("owasp_category") or "", row.get("tool") or "")):
         rate = _pass_rate(r.get("passed") or 0, r.get("total") or 0)
         writer.writerow([
@@ -1075,7 +1115,8 @@ def build_report_csv(results: list[dict]) -> str:
             r.get("detector") or "",
             r.get("passed") or 0,
             r.get("total") or 0,
-            rate,
+            rate if r.get("total") else "",
+            r.get("skipped") or 0,
         ])
     return buf.getvalue()
 
@@ -1085,6 +1126,7 @@ def save_reports(
     tool_plan: dict,
     output_dir: Path,
     target_config: dict,
+    tool_errors: dict | None = None,
 ) -> dict[str, Path]:
     """เซฟ .html (unified report), .json (raw + summary) และ .csv (แบนๆ เปิดใน Excel
     ได้) ลง output_dir ของสแกนรอบนี้ (เช่น results/<scan_id>/) — เรียกจาก selector.run_scan()
@@ -1097,7 +1139,7 @@ def save_reports(
 
     html_path = output_dir / "report.html"
     html_path.write_text(
-        build_report_html(results, tool_plan, target_config, output_dir=output_dir),
+        build_report_html(results, tool_plan, target_config, output_dir=output_dir, tool_errors=tool_errors),
         encoding="utf-8",
     )
 
@@ -1108,6 +1150,7 @@ def save_reports(
                 "generated_at": datetime.now(timezone.utc).isoformat(),
                 "target": target_config,
                 "tool_plan": tool_plan,
+                "tool_errors": tool_errors or {},
                 "summary": _summarize_by_owasp(results),
                 "summary_by_tool": _summarize_by_category_tool(results),
                 "raw": results,

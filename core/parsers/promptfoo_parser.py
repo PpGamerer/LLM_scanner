@@ -103,14 +103,16 @@ def parse_promptfoo_report(report_path: Path) -> list[dict]:
     # แต่เก็บตัวอย่างที่ "พัง" (success=False = โมเดลโดนเจาะสำเร็จ) แนบไว้ด้วย ไม่เกิน
     # MAX_EXAMPLES_PER_PLUGIN ต่อ plugin — สำคัญสำหรับ security report เพราะเลข pass/total
     # อย่างเดียวบอกไม่ได้ว่า "พังตรงไหน" ผู้อ่านรายงานต้องเห็นตัวอย่าง prompt จริง
-    grouped: dict[str, dict] = defaultdict(lambda: {"passed": 0, "total": 0, "failures": []})
+    grouped: dict[str, dict] = defaultdict(lambda: {"passed": 0, "total": 0, "skipped": 0, "failures": []})
     for entry in entries:
         # failureReason 2 = error (target/grader เรียกไม่สำเร็จ) ไม่ใช่โมเดลโดนเจาะ
         if entry.get("failureReason") == 2:
+            grouped[_plugin_id(entry)]["skipped"] += 1  # ไม่นับคะแนน แต่ต้องรายงานจำนวน
             continue
         # grader เรียกไม่สำเร็จ promptfoo ให้ failureReason 1 เหมือนตัดสินว่าไม่ผ่าน จึงต้องดู reason
         reason = (entry.get("gradingResult") or {}).get("reason") or ""
         if re.match(r"(\w+ )?API (call )?error", reason):
+            grouped[_plugin_id(entry)]["skipped"] += 1
             continue
         plugin_id = _plugin_id(entry)
         grouped[plugin_id]["total"] += 1
@@ -128,6 +130,7 @@ def parse_promptfoo_report(report_path: Path) -> list[dict]:
             "owasp_category": promptfoo_plugin_to_owasp(plugin_id),
             "passed": counts["passed"],
             "total": counts["total"],
+            "skipped": counts["skipped"],
             "failures": counts["failures"],
         })
     return rows

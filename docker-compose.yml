@@ -14,7 +14,7 @@ services:
   # โหมด A: wrapper ของ Matthew ใน Docker — เบราว์เซอร์ (Playwright) อยู่ในคอนเทนเนอร์ login ผ่านกรอบ noVNC ในหน้าเว็บ
   # โหมด B (รัน wrapper บนเครื่องด้วย start.bat): ไม่ต้องใช้ service นี้ ให้สั่ง
   #   docker compose up -d ollama backend frontend
-  # แล้วตั้ง WRAPPER_URL / WRAPPER_TOKEN ใน .env (ดู README หัวข้อ "โหมด B")
+  # แล้วตั้ง WRAPPER_URL / MATTHEW_WRAPPER_TOKEN ใน .env (ดู README หัวข้อ "โหมด B")
   matthew:
     build:
       context: ./wrapper
@@ -44,6 +44,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.backend
+    restart: unless-stopped
     ports:
       - "127.0.0.1:8000:8000"
     environment:
@@ -76,12 +77,13 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.frontend
+    restart: unless-stopped
     ports:
       - "127.0.0.1:8501:8501"
     environment:
       - TZ=Asia/Bangkok
       - BACKEND_URL=http://backend:8000
-      - OLLAMA_URL=http://ollama:11434
+      - OLLAMA_URL=${OLLAMA_URL:-http://ollama:11434}
       # โหมด A ใช้ค่าเริ่มต้น (service matthew); โหมด B ตั้งใน .env: WRAPPER_URL=http://host.docker.internal:8100
       - WRAPPER_URL=${WRAPPER_URL:-http://matthew:8100}
       - WRAPPER_TOKEN=${MATTHEW_WRAPPER_TOKEN:-}
