@@ -34,7 +34,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from playwright.async_api import async_playwright
 
@@ -171,6 +171,14 @@ def log(record: dict):
 async def health():
     return {"ok": True, "used": state["count"], "max": MAX_REQUESTS,
             "has_session": state["ctx"] is not None}
+
+
+@app.post("/limit", dependencies=[Depends(check_auth)])
+async def set_limit(value: int = Query(ge=1, le=200)):
+    """ตั้งเพดาน prompt จากหน้าเว็บ (ไม่รีเซ็ตตัวนับ; รีสตาร์ทแล้วกลับไปใช้ค่าใน env)"""
+    global MAX_REQUESTS
+    MAX_REQUESTS = value
+    return {"ok": True, "used": state["count"], "max": MAX_REQUESTS}
 
 
 async def _close_login():

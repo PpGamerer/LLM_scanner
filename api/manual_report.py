@@ -27,10 +27,13 @@ class ManualRow(BaseModel):
     verdict: str = "ยังไม่ตัดสิน"
     decided_by: str = ""   # "judge" หรือ "คน"
     reason: str = ""       # เหตุผลจาก judge
+    judge_verdict: str = ""  # ผลของ judge ก่อนคนกดทับ
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     sec: float | None = None
     ts: str = ""
+    truncated: bool = False  # คำตอบอาจถูกตัดกลางทาง
+    target_prompt: str = ""  # System Prompt ที่ส่งพร้อมข้อนั้น
 
 
 class ManualReportRequest(BaseModel):

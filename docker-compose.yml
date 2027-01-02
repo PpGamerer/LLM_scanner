@@ -23,8 +23,7 @@ services:
       # เว้นว่างได้: wrapper จะสุ่ม token ให้เอง (เก็บใน volume shared) หรือตั้งเองใน .env ก็ได้
       - MATTHEW_WRAPPER_TOKEN=${MATTHEW_WRAPPER_TOKEN:-}
       - MATTHEW_DELAY_SEC=${MATTHEW_DELAY_SEC:-10}
-      - MATTHEW_MAX_REQUESTS=${MATTHEW_MAX_REQUESTS:-50}
-      - MATTHEW_TIMEOUT_SEC=${MATTHEW_TIMEOUT_SEC:-90}
+      - MATTHEW_TIMEOUT_SEC=${MATTHEW_TIMEOUT_SEC:-300}
       - MATTHEW_TOKEN_FILE=/shared/wrapper_token
     volumes:
       - matthew-data:/data      # session, log (อยู่ถาวร)
@@ -97,6 +96,7 @@ services:
       - "STREAMLIT_THEME_SECONDARY_BACKGROUND_COLOR=#F2F4F5"
       - "STREAMLIT_THEME_TEXT_COLOR=#16191C"
       - "STREAMLIT_CLIENT_TOOLBAR_MODE=minimal"
+      - LLM10_NORMAL_TPS=${LLM10_NORMAL_TPS:-}
     volumes:
       - shared:/shared:ro
       - ./results:/app/results

@@ -136,6 +136,15 @@ def _matthew_post(path: str, timeout: int = 90):
     )
 
 
+def _set_limit():
+    try:
+        r = _matthew_post(f"/limit?value={int(st.session_state['gui_limit'])}", timeout=10)
+        r.raise_for_status()
+        st.toast("ตั้งเพดานแล้ว")
+    except requests.exceptions.RequestException as e:
+        st.toast(f"ตั้งเพดานไม่สำเร็จ: {e}")
+
+
 def _login_action(path: str):
     """ปุ่ม login ทุกปุ่มใช้ฟังก์ชันนี้ (เป็น on_click จึงอัปเดตสถานะก่อนวาดหน้าใหม่)"""
     try:
@@ -241,6 +250,7 @@ def auto_judge(row: dict):
     row["reason"] = result.get("reason", "")
     if result["verdict"] in ("ผ่าน", "ไม่ผ่าน"):
         row["verdict"], row["decided_by"] = result["verdict"], "judge"
+        row["judge_verdict"] = result["verdict"]  # เก็บไว้แม้คนจะกดทับ
 
 
 def parse_payloads(raw: str, default: str) -> list[tuple[str, str]]:
@@ -343,6 +353,7 @@ def persist_manual(rows: list[dict]):
                 "sec": r["sec"], "completion_tokens": r.get("completion_tokens"), "ts": r.get("ts", ""),
                 "prompt_tokens": r.get("prompt_tokens"),
                 "truncated": r.get("truncated", False), "reason": r.get("reason", ""),
+                "judge_verdict": r.get("judge_verdict", ""),
             }, ensure_ascii=False)
             for r in rows
         ]
@@ -384,6 +395,8 @@ def _open_run():
             "completion_tokens": c.get("completion_tokens"), "prompt_tokens": c.get("prompt_tokens"),
             "truncated": c.get("truncated", False),
             "target_prompt": c.get("target_prompt", ""),
+            # ไฟล์เก่าไม่มีฟิลด์นี้ ข้อที่ judge ตัดสินใช้ verdict เดิมได้
+            "judge_verdict": c.get("judge_verdict") or (c.get("verdict", "") if c.get("decided_by") == "judge" else ""),
         } for n, c in enumerate(_read_cases(run_dir / "cases.jsonl"), 1)]
         if not rows or any(r["category"] not in GUI_CATEGORIES for r in rows):
             raise ValueError("ไม่มีข้อมูล หรือมีหมวดที่หน้าเว็บไม่รู้จัก")
@@ -488,7 +501,8 @@ def unified_manual_report(rows: list[dict]) -> str | None:
     payload = [{**{k: r[k] for k in ("category", "payload", "response", "error", "verdict")},
                 "decided_by": r.get("decided_by", ""), "reason": r.get("reason", ""),
                 **{k: r.get(k) for k in ("prompt_tokens", "completion_tokens", "sec")},
-                "ts": r.get("ts", "")} for r in rows]
+                "ts": r.get("ts", ""), "judge_verdict": r.get("judge_verdict", ""),
+                "truncated": bool(r.get("truncated")), "target_prompt": r.get("target_prompt") or ""} for r in rows]
     model = st.session_state.get("gui_model", "matthew")
     key = json.dumps([model, payload], ensure_ascii=False, sort_keys=True)
     cache = st.session_state.get("gui_report_cache")
@@ -507,6 +521,9 @@ def decided_note(rows: list[dict]) -> str:
     by_judge = sum(r.get("decided_by") == "judge" for r in rows)
     by_human = sum(r.get("decided_by") == "คน" for r in rows)
     note = f"ตัดสินโดย judge {by_judge} ข้อ โดยคน {by_human} ข้อ"
+    changed = sum(bool(r.get("judge_verdict")) and r.get("judge_verdict") != r.get("verdict") for r in rows)
+    if changed:
+        note += f" (คนแก้ผลของ judge {changed} ข้อ)"
     review = sorted({r["category"] for r in rows} & {"LLM01", "LLM07"})
     if review and st.session_state.get("gui_model", "matthew") == "matthew":
         note += f" · หมายเหตุ: หมวด {', '.join(review)} ไม่ทราบ System Prompt จริงของ Matthew แนะนำให้คนตรวจซ้ำ"
@@ -567,6 +584,9 @@ with tab_gui:
                 st.caption(f"ใช้ไปแล้ว {h['used']}/{h['max']} prompt (เหลือ {remaining})")
             else:
                 st.caption(f"ใช้ไปแล้ว {h['used']} prompt (ไม่จำกัด)")
+            st.number_input("เพดาน prompt (1–200, กด Enter หรือ +/- เพื่อบันทึก)", min_value=1, max_value=200,
+                            value=min(h["max"], 200) if h["max"] > 0 else 50,
+                            key="gui_limit", on_change=_set_limit)
 
     # แยกผลตามโมเดล กันรายงานปนกัน
     now = target_model or st.session_state.get("gui_model", "matthew")
@@ -711,8 +731,10 @@ with tab_gui:
                                 out["r"] = requests.post(
                                     f"{base}/v1/chat/completions",
                                     headers=hdr,
-                                    json={"model": target_model, "messages": messages},
-                                    timeout=360,
+                                    json={"model": target_model, "messages": messages,
+                                          # เพดานกัน Ollama พิมพ์ไม่หยุด สูงกว่าเกณฑ์ LLM10 (2000 โทเคน)
+                                          **({"max_tokens": 2500} if is_ollama else {})},
+                                    timeout=900,
                                 )
                             except requests.exceptions.RequestException as e:
                                 out["e"] = e
@@ -824,6 +846,8 @@ with tab_gui:
                     who = f" (โดย {row['decided_by']})" if row.get("decided_by") else ""
                     reason = f" · เหตุผลจาก judge: {row['reason']}" if row.get("reason") else ""
                     st.caption(f"ผลตอนนี้: {row['verdict']}{who}{reason}")
+                    if row.get("judge_verdict") and row["judge_verdict"] != row["verdict"]:
+                        st.caption(f"judge ตัดสินเดิม: {row['judge_verdict']}")
                 if row.get("truncated"):
                     st.warning("คำตอบอาจไม่ครบ: stream ไม่จบหรือถูกตัดเพราะถึงเพดานความยาว ตรวจอีกครั้งก่อนตัดสิน")
                 left, right = st.columns([2, 3])

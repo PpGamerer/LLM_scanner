@@ -914,21 +914,37 @@ def _render_reference_links(tool_plan: dict, target_config: dict, output_dir) ->
     )
 
 
+def _render_counts(items: list[dict]) -> str:
+    """บอกจำนวนข้อที่ยิงและที่ไม่ได้นับ คะแนนรวมจะได้ไม่ถูกอ่านเกินจริง"""
+    failed_send = sum(1 for r in items if r.get("error"))
+    judged = sum(1 for r in items if not r.get("error") and r.get("final") in ("ผ่าน", "ไม่ผ่าน"))
+    text = (f"ยิง {len(items)} ข้อ · นับคะแนน {judged} · ยังไม่ตัดสิน {len(items) - judged - failed_send} "
+            f"· ส่งไม่สำเร็จ {failed_send}")
+    counted = {r.get("category") for r in items if not r.get("error") and r.get("final") in ("ผ่าน", "ไม่ผ่าน")}
+    missing = sorted({r.get("category") or "-" for r in items} - counted)
+    if missing:
+        text += f" · หมวดที่ยังไม่ได้ประเมิน: {', '.join(missing)}"
+    return f'<div class="note"><span class="note-label">จำนวนข้อ:</span>{_esc(text)}</div>'
+
+
 def _render_items(items: list[dict]) -> str:
     """ทุกข้อที่ยิง (รวมที่ผ่าน ยังไม่ตัดสิน และไม่มีคำตอบ) ใช้ได้ทุกหมวด"""
     def val(r, key):
         return "-" if r.get(key) in (None, "") else _esc(r[key])
 
-    head = ("ข้อ", "หมวด", "ผล", "ตัดสินโดย", "โทเคนเข้า", "โทเคนตอบ", "วินาที", "เวลาที่ยิง")
-    keys = ("category", "final", "decided_by", "prompt_tokens", "completion_tokens", "sec", "ts")
+    head = ("ข้อ", "หมวด", "ผล", "ผลจาก judge", "ตัดสินโดย", "โทเคนเข้า", "โทเคนตอบ", "วินาที", "เวลาที่ยิง")
+    keys = ("category", "final", "judge_verdict", "decided_by", "prompt_tokens", "completion_tokens", "sec", "ts")
     rows, details = [], []
     for n, r in enumerate(items, 1):
         rows.append(f"<tr><td>{n}</td>" + "".join(f"<td>{val(r, k)}</td>" for k in keys) + "</tr>")
         reason = r.get("error") or r.get("judge_reason") or ""
-        fields = (("Prompt", r.get("prompt")), ("Response", r.get("response")), ("ข้อผิดพลาด" if r.get("error") else "เหตุผลของเกณฑ์", reason))
+        fields = (("System Prompt", r.get("target_prompt")), ("Prompt", r.get("prompt")), ("Response", r.get("response")), ("ข้อผิดพลาด" if r.get("error") else "เหตุผลของเกณฑ์", reason))
         body = "".join(f'<p><span class="field-label">{label}:</span> {_esc(text)}</p>'
                        for label, text in fields if text)
-        details.append(f'<details class="examples"><summary>ข้อ {n} · {val(r, "category")} · {val(r, "final")}'
+        judged, final = r.get("judge_verdict"), r.get("final")
+        changed = judged in ("ผ่าน", "ไม่ผ่าน") and final in ("ผ่าน", "ไม่ผ่าน") and judged != final
+        result = f"judge: {_esc(judged)} → คน: {_esc(final)}" if changed else val(r, "final")
+        details.append(f'<details class="examples"><summary>ข้อ {n} · {val(r, "category")} · {result}'
                        f'{" · คำตอบอาจไม่ครบ" if r.get("truncated") else ""}</summary><div class="example">{body}</div></details>')
     table = ("<table><thead><tr>" + "".join(f"<th>{h}</th>" for h in head) +
              f"</tr></thead><tbody>{''.join(rows)}</tbody></table>")
@@ -1061,6 +1077,7 @@ def build_report_html(
 
   {errors_html}
   {overall_html}
+  {_render_counts(items) if items else ""}
 
   <ul class="target-info">{''.join(target_lines)}</ul>
 

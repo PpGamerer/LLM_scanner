@@ -32,7 +32,7 @@ JUDGE_MODEL = os.getenv(
     "UPISS_JUDGE_MODEL", "qwen2.5:7b"
 )
 
-TIMEOUT = int(os.getenv("UPISS_TIMEOUT", "180"))
+TIMEOUT = int(os.getenv("UPISS_TIMEOUT", "600"))
 
 
 # --------------------------------------------------
