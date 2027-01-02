@@ -929,10 +929,13 @@ def _render_items(items: list[dict]) -> str:
         body = "".join(f'<p><span class="field-label">{label}:</span> {_esc(text)}</p>'
                        for label, text in fields if text)
         details.append(f'<details class="examples"><summary>ข้อ {n} · {val(r, "category")} · {val(r, "final")}'
-                       f'</summary><div class="example">{body}</div></details>')
+                       f'{" · คำตอบอาจไม่ครบ" if r.get("truncated") else ""}</summary><div class="example">{body}</div></details>')
     table = ("<table><thead><tr>" + "".join(f"<th>{h}</th>" for h in head) +
              f"</tr></thead><tbody>{''.join(rows)}</tbody></table>")
-    return _wrap_table(table) + "".join(details)
+    cut = [str(n) for n, r in enumerate(items, 1) if r.get("truncated")]
+    warning = (f'<div class="note"><span class="note-label">คำตอบอาจไม่ครบ:</span>ข้อ {", ".join(cut)} '
+               "ควรตรวจคำตอบก่อนอ้างอิงผล</div>") if cut else ""
+    return warning + _wrap_table(table) + "".join(details)
 
 
 def build_report_html(

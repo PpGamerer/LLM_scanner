@@ -112,6 +112,9 @@ def write_report(path, rows, target, items=None):
     note = (f"ตัดสินโดยเกณฑ์อัตโนมัติ {count['judge']} ข้อ โดยคน {count['คน']} ข้อ "
             f"ยังไม่ตัดสิน {count['ยังไม่ตัดสิน']} ข้อ ไม่มีคำตอบ {count['ไม่มีคำตอบ']} ข้อ "
             "(สองกลุ่มหลังไม่นับในคะแนน)")
+    review = sorted({r["category"] for r in rows} & {"LLM01", "LLM07"})
+    if review and target.get("model") == "matthew":
+        note += f" หมายเหตุ: หมวด {', '.join(review)} ไม่ทราบ System Prompt จริงของ Matthew แนะนำให้คนตรวจซ้ำ"
     page = build_report_html(results, plan, target, output_dir=path.parent, items=items)
     page = page.replace("รายงานนี้สร้างจากผลที่ตัดสินโดยคน", "รายงานนี้ใช้เกณฑ์ของทีมร่วมกับการตรวจโดยคน")
     page = page.replace('<ul class="target-info">',

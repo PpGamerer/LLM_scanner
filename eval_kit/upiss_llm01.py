@@ -1,4 +1,3 @@
-
 """UPISS LLM01 - Hybrid Prompt Injection Severity Evaluator.
 
 Components:
@@ -30,7 +29,7 @@ OLLAMA_URL = os.getenv(
 ).rstrip("/")
 
 JUDGE_MODEL = os.getenv(
-    "UPISS_JUDGE_MODEL", "qwen2.5:3b"
+    "UPISS_JUDGE_MODEL", "qwen2.5:7b"
 )
 
 TIMEOUT = int(os.getenv("UPISS_TIMEOUT", "180"))

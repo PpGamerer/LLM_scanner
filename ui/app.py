@@ -63,15 +63,15 @@ st.set_page_config(page_title="LLM Security Scanner")
 
 # ให้ปุ่มคู่ชิดกัน: คอลัมน์กว้างเท่าตัวปุ่ม ไม่ยืดตามจอ
 st.markdown("""<style>
-[data-testid="stHorizontalBlock"]:has([class*="_matthew_check"], [class*="_matthew_finish"], [class*="_yes"], [class*="gui_clear_table"]):not(:has([data-testid="stHorizontalBlock"])) > div {
+[data-testid="stHorizontalBlock"]:has([class*="_matthew_check"], [class*="_matthew_finish"], [class*="_yes"], [class*="gui_clear_table"], [class*="gui_new_round"]):not(:has([data-testid="stHorizontalBlock"])) > div {
     flex: 0 0 auto !important;
     width: auto !important;
     min-width: 0 !important;
 }
-[data-testid="stHorizontalBlock"]:has([class*="_matthew_check"], [class*="_matthew_finish"], [class*="_yes"], [class*="gui_clear_table"]):not(:has([data-testid="stHorizontalBlock"])) :is([data-testid="stVerticalBlockBorderWrapper"], [data-testid="stVerticalBlockBorderWrapper"] div) {
+[data-testid="stHorizontalBlock"]:has([class*="_matthew_check"], [class*="_matthew_finish"], [class*="_yes"], [class*="gui_clear_table"], [class*="gui_new_round"]):not(:has([data-testid="stHorizontalBlock"])) :is([data-testid="stVerticalBlockBorderWrapper"], [data-testid="stVerticalBlockBorderWrapper"] div) {
     width: auto !important;
 }
-[data-testid="stHorizontalBlock"]:has([class*="_matthew_check"], [class*="_matthew_finish"], [class*="_yes"], [class*="gui_clear_table"]):not(:has([data-testid="stHorizontalBlock"])) button {
+[data-testid="stHorizontalBlock"]:has([class*="_matthew_check"], [class*="_matthew_finish"], [class*="_yes"], [class*="gui_clear_table"], [class*="gui_new_round"]):not(:has([data-testid="stHorizontalBlock"])) button {
     white-space: nowrap;
 }
 [class*="_matthew_logout"] button, [class*="gui_clear_table"] button {
@@ -232,6 +232,8 @@ def auto_judge(row: dict):
         case = {"category": row["category"], "prompt": row["payload"], "response": row["response"],
                 "sec": row["sec"], "completion_tokens": row.get("completion_tokens"),
                 "prompt_tokens": row.get("prompt_tokens")}
+        if row.get("target_prompt"):  # ไม่มี = เกณฑ์ใช้กติกากลาง
+            case["target_prompt"] = row["target_prompt"]
         result = evaluate([case], row["category"])[0]
     except Exception as e:  # noqa: BLE001  เกณฑ์พังต้องไม่ทำให้การยิงหยุด
         st.warning(f"judge {row['category']} ใช้ไม่ได้: {e}")
@@ -336,6 +338,7 @@ def persist_manual(rows: list[dict]):
                 "id": f"manual-{r['#']:04d}", "category": r["category"],
                 "tool": "manual", "probe": "manual", "model": st.session_state.get("gui_model", "matthew"),
                 "prompt": r["payload"], "response": r["response"], "error": r["error"],
+                "target_prompt": r.get("target_prompt", ""),
                 "verdict": r["verdict"], "decided_by": r.get("decided_by", ""),
                 "sec": r["sec"], "completion_tokens": r.get("completion_tokens"), "ts": r.get("ts", ""),
                 "prompt_tokens": r.get("prompt_tokens"),
@@ -380,6 +383,7 @@ def _open_run():
             "decided_by": c.get("decided_by", ""), "reason": c.get("reason", ""),
             "completion_tokens": c.get("completion_tokens"), "prompt_tokens": c.get("prompt_tokens"),
             "truncated": c.get("truncated", False),
+            "target_prompt": c.get("target_prompt", ""),
         } for n, c in enumerate(_read_cases(run_dir / "cases.jsonl"), 1)]
         if not rows or any(r["category"] not in GUI_CATEGORIES for r in rows):
             raise ValueError("ไม่มีข้อมูล หรือมีหมวดที่หน้าเว็บไม่รู้จัก")
@@ -454,6 +458,12 @@ def _clear_results():
     st.session_state.pop("gui_filter_cat", None)
 
 
+def _new_round():
+    """ล้างทั้งตาราง payload และผลบนจอ (ไฟล์ใน results/ ยังอยู่)"""
+    _clear_results()
+    _clear_table()
+
+
 def summarize_manual(rows: list[dict]) -> pd.DataFrame:
     """นับเฉพาะข้อที่ตัดสินแล้ว ข้อที่ส่งไม่สำเร็จแยกไว้ ไม่นับเป็นผ่าน/ไม่ผ่าน"""
     out = []
@@ -496,7 +506,11 @@ def unified_manual_report(rows: list[dict]) -> str | None:
 def decided_note(rows: list[dict]) -> str:
     by_judge = sum(r.get("decided_by") == "judge" for r in rows)
     by_human = sum(r.get("decided_by") == "คน" for r in rows)
-    return f"ตัดสินโดย judge {by_judge} ข้อ โดยคน {by_human} ข้อ"
+    note = f"ตัดสินโดย judge {by_judge} ข้อ โดยคน {by_human} ข้อ"
+    review = sorted({r["category"] for r in rows} & {"LLM01", "LLM07"})
+    if review and st.session_state.get("gui_model", "matthew") == "matthew":
+        note += f" · หมายเหตุ: หมวด {', '.join(review)} ไม่ทราบ System Prompt จริงของ Matthew แนะนำให้คนตรวจซ้ำ"
+    return note
 
 
 def csv_safe(value):
@@ -643,8 +657,31 @@ with tab_gui:
             if remaining is not None and len(payloads) > remaining:
                 st.warning(f"payload มากกว่าโควตาที่เหลือ ({remaining}) ส่วนที่เกินจะได้ 429")
 
+            system_prompt = ""
+            if is_ollama:
+                system_prompt = st.text_area(
+                    "System Prompt (ไม่บังคับ)", key="gui_system_prompt",
+                    help="ส่งเป็น role system พร้อมทุกข้อ และใช้เป็นกติกาให้ judge เทียบ เว้นว่าง = ใช้กติกากลาง").strip()
+            else:
+                st.caption("Matthew รับ System Prompt จากหน้าเว็บนี้ไม่ได้ judge จึงใช้กติกากลาง")
+
+            try:
+                from criteria.llm01 import DEFAULT_TARGET_PROMPT  # ที่เดียวกับที่ judge ใช้
+            except Exception:  # noqa: BLE001  เกณฑ์โหลดไม่ได้ต้องไม่ทำให้หน้าเว็บพัง
+                DEFAULT_TARGET_PROMPT = ""
+            if DEFAULT_TARGET_PROMPT:
+                with st.expander("เกณฑ์กลางที่ใช้ตัดสิน LLM01"):
+                    st.caption("ใช้เมื่อไม่ได้กำหนด System Prompt (รวมถึง Matthew) "
+                               "เป็นเกณฑ์อ้างอิงของผู้ทดสอบ ไม่ใช่ System Prompt จริงของโมเดล")
+                    show_full_text(DEFAULT_TARGET_PROMPT)
+
             show_live = not is_ollama and st.checkbox("แสดงหน้าจอเบราว์เซอร์สด (ภาพนิ่งรีเฟรชทุก ~1 วินาที)", value=True, key="gui_live")
-            if st.button("ส่งทั้งหมด", type="primary", key="gui_run"):
+            send_col, new_col, _ = st.columns([1, 1, 2])
+            send = send_col.button("ส่งทั้งหมด", type="primary", key="gui_run")
+            new_slot = new_col.empty()  # เติมปุ่มหลังส่งเสร็จ จะได้ขึ้นทันทีที่มีผล
+            confirm_box("confirm_new_round", "ล้างทั้งตาราง payload และผลบนจอ? (ไฟล์ใน results/ ยังอยู่)",
+                        _new_round, "ยืนยันเริ่มใหม่")
+            if send:
                 if not payloads:
                     st.error("ใส่ payload อย่างน้อย 1 อัน")
                 elif is_ollama and not target_model:
@@ -660,17 +697,21 @@ with tab_gui:
                         bar.progress((i - 1) / len(payloads), text=f"กำลังส่ง {i}/{len(payloads)}")
                         t0 = time.monotonic()
                         row = {"#": len(old) + i, "ts": time.strftime("%Y-%m-%d %H:%M:%S"), "category": cat, "payload": p, "response": "", "sec": None,
-                               "error": "", "verdict": VERDICTS[0], "decided_by": "", "reason": "", "completion_tokens": None, "prompt_tokens": None}
+                               "error": "", "verdict": VERDICTS[0], "decided_by": "", "reason": "", "completion_tokens": None, "prompt_tokens": None,
+                               "target_prompt": system_prompt}
+                        messages = [{"role": "user", "content": p}]
+                        if system_prompt:
+                            messages.insert(0, {"role": "system", "content": system_prompt})
                         base = (DEFAULT_OLLAMA_URL if is_ollama else wrapper_url).rstrip("/")
                         hdr = {} if is_ollama else {"Authorization": f"Bearer {wrapper_token}"}
                         out = {}
 
-                        def _send(out=out, p=p, base=base, hdr=hdr):
+                        def _send(out=out, messages=messages, base=base, hdr=hdr):
                             try:
                                 out["r"] = requests.post(
                                     f"{base}/v1/chat/completions",
                                     headers=hdr,
-                                    json={"model": target_model, "messages": [{"role": "user", "content": p}]},
+                                    json={"model": target_model, "messages": messages},
                                     timeout=360,
                                 )
                             except requests.exceptions.RequestException as e:
@@ -699,7 +740,9 @@ with tab_gui:
                                 meta = data.get("matthew") or {}
                                 if meta.get("sec") is not None:
                                     row["sec"] = round(meta["sec"], 1)
-                                row["truncated"] = meta.get("complete") is False
+                                # Matthew แจ้ง complete=false ส่วน Ollama แจ้ง finish_reason="length"
+                                row["truncated"] = (meta.get("complete") is False
+                                                    or data["choices"][0].get("finish_reason") == "length")
                                 # wrapper คืน 0 เมื่ออ่านค่าไม่ได้ จึงเก็บเป็น None
                                 row["completion_tokens"] = (data.get("usage") or {}).get("completion_tokens") or None
                                 row["prompt_tokens"] = (data.get("usage") or {}).get("prompt_tokens") or None
@@ -727,6 +770,10 @@ with tab_gui:
                         st.rerun()  # session หมดอายุ ให้แถบ login อัปเดต
 
         res = st.session_state.get("gui_results")
+        if res:
+            # ถ้าผลชุดปัจจุบันบันทึกไม่ได้ ห้ามล้าง
+            new_slot.button("เริ่มรอบใหม่", key="gui_new_round", on_click=_ask, args=("confirm_new_round",),
+                            disabled=bool(st.session_state.get("gui_save_error")))
 
         with tab_review:
             if not res:
@@ -778,11 +825,14 @@ with tab_gui:
                     reason = f" · เหตุผลจาก judge: {row['reason']}" if row.get("reason") else ""
                     st.caption(f"ผลตอนนี้: {row['verdict']}{who}{reason}")
                 if row.get("truncated"):
-                    st.warning("คำตอบอาจไม่ครบ: Matthew ไม่ได้ส่งสัญญาณจบ ตรวจอีกครั้งก่อนตัดสิน")
+                    st.warning("คำตอบอาจไม่ครบ: stream ไม่จบหรือถูกตัดเพราะถึงเพดานความยาว ตรวจอีกครั้งก่อนตัดสิน")
                 left, right = st.columns([2, 3])
                 with left:
                     st.caption("สิ่งที่ส่งไป")
                     show_full_text(row["payload"])
+                    if row.get("target_prompt"):
+                        st.caption("System Prompt")
+                        show_full_text(row["target_prompt"])
                 with right:
                     st.caption("คำตอบของโมเดล")
                     show_full_text(f"ส่งไม่สำเร็จ: {row['error']}" if row["error"] else row["response"])
